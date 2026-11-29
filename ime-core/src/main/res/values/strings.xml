@@ -93,6 +93,7 @@
     <string name="clipboard_expire_keep_history">失效后保留到剪贴板历史</string>
     <string name="clipboard_expire_keep_history_summary">关闭后，之后复制的内容到期即从历史中删除；关闭前已有的记录不受影响</string>
     <string name="num_10_minutes">10 分钟</string>
+    <string name="num_5_minutes">5 分钟</string>
     <string name="clipboard">剪贴板</string>
     <string name="phrases">常用语</string>
     <string name="add_phrases">增加常用语</string>

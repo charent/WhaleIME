@@ -11,8 +11,8 @@ const val CLIPBOARD_HISTORY_LIMIT_MIN = 50
 const val CLIPBOARD_HISTORY_LIMIT_MAX = 1000
 const val CLIPBOARD_HISTORY_LIMIT_STEP = 50
 
-/** 剪贴板内容保留时长：默认 10 分钟，最小 30 秒，最大 60 分钟，滑动步进 30 秒 */
-const val CLIPBOARD_EXPIRE_DURATION_DEFAULT = 600
+/** 剪贴板内容保留时长：默认 5 分钟，最小 30 秒，最大 60 分钟，滑动步进 30 秒 */
+const val CLIPBOARD_EXPIRE_DURATION_DEFAULT = 300
 const val CLIPBOARD_EXPIRE_DURATION_MIN = 30
 const val CLIPBOARD_EXPIRE_DURATION_MAX = 3600
 const val CLIPBOARD_EXPIRE_DURATION_STEP = 30
@@ -81,7 +81,7 @@ class Clipboard(sharedPreferences: SharedPreferences) :
         CLIPBOARD_EXPIRE_DURATION_MAX,
         unit = "秒",
         step = CLIPBOARD_EXPIRE_DURATION_STEP,
-        defaultLabel = R.string.num_10_minutes,
+        defaultLabel = R.string.num_5_minutes,
         labelFormatter = ::formatExpireDuration
     ) { clipboardListening.getValue() && clipboardExpireEnable.getValue() }
 

@@ -120,6 +120,7 @@
     <string name="clipboard_expire_keep_history">失效后保留到剪贴板历史</string>
     <string name="clipboard_expire_keep_history_summary">关闭后，之后复制的内容到期即从历史中删除；关闭前已有的记录不受影响</string>
     <string name="num_10_minutes">10 分钟</string>
+    <string name="num_5_minutes">5 分钟</string>
     <!--剪贴板条目上的到期倒计时：999 秒以内按秒，超过按分钟（保留一位小数）-->
     <string name="clipboard_expire_countdown_seconds">%1$d 秒</string>
     <string name="clipboard_expire_countdown_minutes">%1$s 分钟</string>
