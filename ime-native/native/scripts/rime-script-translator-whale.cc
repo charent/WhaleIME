@@ -49,6 +49,54 @@ static double CorrNowMs() {
       .count();
 }
 
+// 0 表示整条输入不限制累计误按数；默认最多三次。
+//
+// 2026-11-30 由 2 改为 3：三误按本来就要 3 次编辑，预算 2 直接把目标词判死
+// （307 条语料 top5 只有 48，HEAD 是 105）。此前「预算 3 会打乱双误按」的结论
+// 建立在旧排序上 —— 那时桶内／跨桶次序都由「音节 id + 词条权重」决定，多出来的
+// 3 编辑整句解释会挤掉 2 编辑的真词。改用音节词频先验 + 每条跨度独立之后，
+// 预算 3 的双误按反而更好（top5 184 → 187），285 键耗时也没变（见
+// docs/pinyin-correction-debugging.md 的 C20）。
+//
+// 试过按「这条输入至少要错几个键」自适应定档（MinEditsToCover），不成立：
+// 3 个错键的输入几乎总能找到一条「把某个错键解释成缩写」的 2 编辑满覆盖路径，
+// 于是自适应退化成全程 2，三误按召回立刻掉回 73。
+static size_t CorrMaxTotalEdits() {
+  static const size_t limit = [] {
+    const char* env = ::getenv("CORR_MAX_TOTAL_EDITS");
+    if (!env)
+      return (size_t)3;
+    const int value = ::atoi(env);
+    return value >= 0 ? (size_t)value : (size_t)3;
+  }();
+  return limit;
+}
+
+static bool BuildActiveScript(Config* config, Table* table, Script* script) {
+  if (!script)
+    return false;
+  Syllabary syllabary;
+  if (!table || !table->GetSyllabary(&syllabary) || syllabary.empty())
+    return false;
+
+  Script base;
+  for (const auto& syllable : syllabary)
+    base.AddSyllable(syllable);
+  *script = base;
+  if (config) {
+    if (auto algebra = config->GetList("speller/algebra")) {
+      Projection projection;
+      if (projection.Load(algebra)) {
+        Script projected = base;
+        if (projection.Apply(&projected))
+          *script = std::move(projected);
+        // Apply 失败时保留 base，与无 algebra 的 Prism 行为一致。
+      }
+    }
+  }
+  return !script->empty();
+}
+
 namespace {
 
 struct SyllabifyTask {
@@ -430,6 +478,7 @@ bool HasFullSpellingCoverage(const SyllableGraph& graph,
 }
 
 // [0, target] 里哪些位置能被「非纠错边」精确覆盖到 —— 一次 DP 算出所有分桶的
+
 // 「这个桶里还有原样条目」判据（见 RankKey 的 fixed_cover / InitSlots）。
 void MarkExactReachable(const SyllableGraph& graph,
                         size_t target,
@@ -576,6 +625,7 @@ class ScriptTranslation : public Translation {
         enable_correction_(corrector),
         max_sentences_(max_sentences),
         sentence_cutoff_threshold_(sentence_cutoff_threshold) {
+    max_total_correction_edits_ = corrector ? CorrMaxTotalEdits() : 0;
     set_exhausted(true);
   }
   bool Evaluate(Dictionary* dict, UserDictionary* user_dict);
@@ -629,6 +679,9 @@ class ScriptTranslation : public Translation {
   // WhaleIME: 一段编码在 [code_start, code_end) 上的可信覆盖 = 解释到的字节数 −
   // 误按键数（见文件头的 RankKey 说明）。预测词（编码比输入长）按整段原样计。
   double Coverage(const Code& code, size_t code_start, size_t code_end) const;
+  bool ExceedsCorrectionBudget(const Code& code,
+                               size_t code_start,
+                               size_t code_end) const;
   // WhaleIME: 编码的完整拼写长度（各音节拼写字母数之和）。与「覆盖到的按键数」
   // 相等时说明这条词条没有靠缩写扩写，见 TakeExactEntry。table_ 为空时返回 0。
   size_t CodeSpellingLength(const Code& code) const;
@@ -707,12 +760,25 @@ class ScriptTranslation : public Translation {
   // 纠错候选的全局上限（见 Next() 的限流）。短输入把改键条目提到桶头时放宽到 8：
   // 这类输入（bsi / lsi）每个「误按方向」都是一个音节组（bai / bei / bo / bi…），
   // 只留 4 条就只剩前一两个组，另一组（白/百）根本露不出来。
-  size_t correction_limit() const { return hoist_corrections_ ? 8 : 4; }
+  //
+  // 2026-11-30 统一放到 8（`CORR_DISPLAY_LIMIT` 可覆盖，测试台 A/B 用）：
+  // 旧的 4 是给「桶内次序靠音节 id / 覆盖长度」那套排序兜噪声用的。改成音节词频
+  // 先验 + 每条跨度独立之后，改键候选自身的次序已经可信，只放 4 条会成片截掉
+  // 正确答案（单键误按语料 tail 召回 216 → 221、missing 93 → 87）。
+  size_t correction_limit() const {
+    static const size_t limit = [] {
+      const char* env = ::getenv("CORR_DISPLAY_LIMIT");
+      return env ? (size_t)::atoi(env) : (size_t)8;
+    }();
+    return limit ? limit : (hoist_corrections_ ? 8 : 4);
+  }
   size_t correction_count_ = 0;
   int max_sentences_ = 1;
   double sentence_cutoff_threshold_ = 0.1;
 
   bool enable_correction_;
+  size_t max_total_correction_edits_ = 0;  // 0 = 不限制
+  size_t over_budget_entries_ = 0;
 };
 
 // ScriptTranslator implementation
@@ -738,6 +804,17 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
   if (enable_correction_) {
     if (auto* corrector = Corrector::Require("corrector")) {
       corrector_.reset(corrector->Create(ticket));
+    }
+    if (auto* near = dynamic_cast<NearSearchCorrector*>(corrector_.get())) {
+      Script active_script;
+      if (!BuildActiveScript(engine_->schema()->config(),
+                             dict_ ? dict_->primary_table().get() : nullptr,
+                             &active_script) ||
+          !dict_->prism() ||
+          !near->Configure(active_script, *dict_->prism(),
+                           dict_->primary_table().get())) {
+        LOG(ERROR) << "failed to configure correction scan; exact input remains enabled";
+      }
     }
   }
 }
@@ -1048,18 +1125,17 @@ bool ScriptSyllabifier::FaithfulSplit(size_t pos,
 // 候选面板的分段选择、focusSegment 会 setinput(corrected syllable)），于是
 // ① 分词栏显示一个不存在的切分；② 「jia」这段只在纠错读音里存在，聚焦后只剩
 // 纠错限流放行的零星单字（用户看到「只有一个加字」）。
-// 整段输入能被精确音节切完时，只有「改过键」的候选才会走到这里（原样候选的
-// 编码本来就对应精确切分），此时改用精确切分呈现；纠错本身仍由候选的 `?` 角标
-// 和 comment 表达（comment 里带的是候选真实读音，两者各司其职）。
+// 只要这段输入存在非纠错切分，就优先按用户实际敲的键呈现。新扫描器会给同一
+// 实际音节补充不同跨度的纠错边；若原样候选仍走候选编码 DFS，可能借这些边得到
+// yu'lej'ia 这种并非用户输入的切分。纠错候选的 `?` 和 comment 仍表达真实读音。
 string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
   const auto& delimiters = translator_->delimiters();
   const size_t begin_pos = cand.start() - start_;
   const size_t end_pos = cand.end() - start_;
   if (end_pos > begin_pos) {
     bool found = false;
-    const size_t exact =
-        MeasureExactBytes(cand.matching_code(), begin_pos, end_pos, &found);
-    if (found && exact < end_pos - begin_pos) {
+    MeasureExactBytes(cand.matching_code(), begin_pos, end_pos, &found);
+    if (found) {
       vector<string> parts;
       if (FaithfulSplit(begin_pos, end_pos, &parts))
         return translator_->FormatPreedit(
@@ -1125,8 +1201,9 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (!phrase_ && !user_phrase_) {
     if (stats) {
       fprintf(stderr,
-              "[trans] syl=%.2f lookup=%.2f sent=0.00 slots=0 empty\n",
-              t_syllabify, t_lookup);
+              "[trans] syl=%.2f lookup=%.2f sent=0.00 slots=0 "
+              "total_edit_budget=%zu over_budget_entries=0 empty\n",
+              t_syllabify, t_lookup, max_total_correction_edits_);
     }
     return false;
   }
@@ -1248,8 +1325,11 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   }
 
   if (stats) {
-    fprintf(stderr, "[trans] syl=%.2f lookup=%.2f sent=%.2f slots=%zu\n",
-            t_syllabify, t_lookup, t_sentence, slots_.size());
+    fprintf(stderr,
+            "[trans] syl=%.2f lookup=%.2f sent=%.2f slots=%zu "
+            "total_edit_budget=%zu over_budget_entries=%zu\n",
+            t_syllabify, t_lookup, t_sentence, slots_.size(),
+            max_total_correction_edits_, over_budget_entries_);
   }
 
   return !CheckEmpty();
@@ -1665,6 +1745,10 @@ an<DictEntry> ScriptTranslation::TakeRawEntry(Slot* slot) {
 // 多音节输入仍是「原样条目全出完才轮到纠错」。见 TakeExactEntry。
 constexpr double kFaithfulFirstMargin = 0.5;
 // 不参与归并的桶用这个值当裕度：任何词条都不可能高出它，等价于「原样全出完再放纠错」。
+//
+// 2026-11-30 复测：把多音节桶也改成有限裕度（0.5 / 2 / 4 都试过）会让合法语料
+// 35 条变坏（不同食物 之类靠原样优先排上来的占位词条被常见词的纠错顶掉），
+// 320 条 top1 68.4% → 63.4%。绝对墙只保留在「多音节整词」桶里。
 constexpr double kNoMergeMargin = 1e9;
 
 an<DictEntry> ScriptTranslation::TakeExactEntry(Slot* slot) {
@@ -1749,7 +1833,7 @@ bool ScriptTranslation::EndsWithCorrection(const Phrase& cand) const {
   bool found = false;
   const size_t exact =
       syllabifier_->MeasureExactBytes(cand.code(), 0, covered, &found);
-  // probe 失败（预测词：编码比已输入的串长）不算纠错 —— 它没有改动任何按键，
+  // probe 失败不算纠错 —— 它没有改动任何按键，
   // 不能因为「量不出来」就被限流/打角标，否则整类联想词会消失。
   return found && exact < covered;
 }
@@ -1768,6 +1852,18 @@ double ScriptTranslation::Coverage(const Code& code,
   if (!found)
     return (double)covered;
   return covered > edits ? (double)(covered - edits) : 0.;
+}
+
+bool ScriptTranslation::ExceedsCorrectionBudget(const Code& code,
+                                                size_t code_start,
+                                                size_t code_end) const {
+  if (!enable_correction_ || max_total_correction_edits_ == 0)
+    return false;
+  bool found = false;
+  size_t edits = 0;
+  syllabifier_->MeasureExactBytes(code, code_start, code_end, &found, &edits);
+  // 预测/补全编码走不满当前输入区间时保持既有 0 误按兜底。
+  return found && edits > max_total_correction_edits_;
 }
 
 size_t ScriptTranslation::CodeSpellingLength(const Code& code) const {
@@ -1886,9 +1982,12 @@ bool ScriptTranslation::Next() {
       }
     }
   } while (enable_correction_ && candidate_ &&
-           EndsWithCorrection(*candidate_) &&
-           // limit the number of correction candidates
-           ++correction_count_ > correction_limit());
+           (ExceedsCorrectionBudget(candidate_->code(),
+                                    candidate_->start() - start_,
+                                    candidate_->end() - start_) ||
+            (EndsWithCorrection(*candidate_) &&
+             // 展示限流与整条输入的可行性预算是两个独立约束。
+             ++correction_count_ > correction_limit())));
   if (!CheckEmpty() && candidate_) {
     ++candidate_index_;
     return true;
@@ -2077,6 +2176,29 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
     // merge lookup results
     EnrollEntries(same_start_pos, dict->Lookup(syllable_graph, x.first,
                                                &translator_->blacklist()));
+  }
+  if (enable_correction_) {
+    over_budget_entries_ = 0;
+    for (auto& start : graph) {
+      for (auto& end : start.second) {
+        DictEntryList filtered;
+        filtered.reserve(end.second.size());
+        for (auto& entry : end.second) {
+          bool found = false;
+          size_t edits = 0;
+          syllabifier_->MeasureExactBytes(entry->code, start.first, end.first,
+                                          &found, &edits);
+          entry->correction_distance = found ? edits : 0;
+          if (max_total_correction_edits_ && found &&
+              edits > max_total_correction_edits_) {
+            ++over_budget_entries_;
+            continue;
+          }
+          filtered.push_back(entry);
+        }
+        end.second.swap(filtered);
+      }
+    }
   }
   return graph;
 }

@@ -22,8 +22,11 @@ keystore/*
 .zcode/
 *.pyc
 
-# 误按语料评估的临时产物（gen-typo-corpus.py 生成，随用随删）
+# 误按语料评估的临时产物（gen-typo-corpus.py / gen-double-typo.py / gen-triple-typo.py
+# 生成，随用随删；生成器本身入库，语料可确定性复现）
 ime-native/native/scripts/in-typo.txt*
+ime-native/native/scripts/in-double-typo.txt*
+ime-native/native/scripts/in-triple-typo.txt*
 ime-native/native/scripts/out-typo.txt
 
 # 原生引擎构建中间产物（ime-native/native/scripts 下的脚本生成，体积大不入库）

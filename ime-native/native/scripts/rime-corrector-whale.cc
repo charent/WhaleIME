@@ -7,8 +7,14 @@
 
 #include "corrector.h"
 #include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <numeric>
 #include <queue>
+#include <rime/dict/table.h>
 #include <rime/schema.h>
 #include <rime/service.h>
 #include <rime/ticket.h>
@@ -19,7 +25,7 @@ using namespace corrector;
 // WhaleIME: 原版 keyboard_map 只含同行左右邻键，移动端拇指竖向误按（t↔f、a↔z 等）
 // 完全覆盖不到。这里按 QWERTY 实际几何补上上下排斜向邻键（对齐 Kotlin 版
 // SyllableTable.keyDistance 已验证的邻键模型），其余按键维持原样。
-static hash_map<char, hash_set<char>> keyboard_map = {
+static const hash_map<char, hash_set<char>> keyboard_map = {
     {'1', {'2', 'q', 'w'}},
     {'2', {'1', '3', 'q', 'w', 'e'}},
     {'3', {'2', '4', 'w', 'e', 'r'}},
@@ -150,7 +156,15 @@ void EditDistanceCorrector::ToleranceSearch(const Prism& prism,
         if (distance <= threshold) {  // only trace near words
           SyllableId corrected;
           if (prism.GetValue(origin, &corrected)) {
-            results->Alter(corrected, {distance, corrected, point});
+            for (auto target = const_cast<Prism&>(prism).QuerySpelling(corrected);
+                 !target.exhausted(); target.Next()) {
+              const auto props = target.properties();
+              if (props.type >= kAbbreviation || props.is_correction)
+                continue;
+              results->Alter(target.syllable_id(),
+                             {distance, corrected, target.syllable_id(), point,
+                              origin.length(), props.type});
+            }
           }
         }
       }
@@ -176,13 +190,29 @@ void EditDistanceCorrector::ToleranceSearch(const Prism& prism,
   }
 }
 
+static const hash_set<char>& NeighborKeys(char key) {
+  static const hash_set<char> empty;
+  const auto it = keyboard_map.find(key);
+  return it == keyboard_map.end() ? empty : it->second;
+}
+
+using SubstitutionCosts = std::array<std::array<uint8_t, 256>, 256>;
+
 inline uint8_t SubstCost(char left, char right) {
-  if (left == right)
-    return 0;
-  if (keyboard_map[left].find(right) != keyboard_map[left].end()) {
-    return 1;
-  }
-  return 4;
+  // 同一套 keyboard_map 只初始化一次；DP 热路径不再做哈希表查询。
+  static const SubstitutionCosts costs = [] {
+    SubstitutionCosts table;
+    for (auto& row : table)
+      row.fill(4);
+    for (size_t i = 0; i < table.size(); ++i)
+      table[i][i] = 0;
+    for (const auto& entry : keyboard_map) {
+      for (char neighbor : entry.second)
+        table[(uint8_t)entry.first][(uint8_t)neighbor] = 1;
+    }
+    return table;
+  }();
+  return costs[(uint8_t)left][(uint8_t)right];
 }
 
 // This nice O(min(m, n)) implementation is from
@@ -270,10 +300,10 @@ bool EditDistanceCorrector::Build(const Syllabary& syllabary,
 EditDistanceCorrector::EditDistanceCorrector(const path& file_path)
     : Prism(file_path) {}
 
-void NearSearchCorrector::ToleranceSearch(const Prism& prism,
-                                          const string& key,
-                                          Corrections* results,
-                                          size_t threshold) {
+static void LegacyToleranceSearch(const Prism& prism,
+                                  const string& key,
+                                  Corrections* results,
+                                  size_t threshold) {
   if (key.empty())
     return;
 
@@ -312,7 +342,7 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
 
   std::queue<record> queue;
   queue.push({0, 0, 0, key[0], 0, 0, 0});
-  for (auto subst : keyboard_map[key[0]]) {
+  for (auto subst : NeighborKeys(key[0])) {
     queue.push({0, 0, 1, subst, 0, 0, 0});
   }
 
@@ -338,11 +368,19 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
     // 消耗 3 字节）。这些是不同长度的边，必须各自保留 —— 只按音节去重会把
     // 「吃掉更多输入」的那条丢掉，see rime-corrector-whale.h。
     // 同一条跨度上只留误按最少的那份解释。
-    const SyllableId syllable = (SyllableId)val;
-    auto it = results->find(Corrections::Key(syllable, consumed));
-    if (it != results->end() && distance >= it->second.distance)
+    if (distance == 0 || consumed == 0)
       return;
-    results->Alter(syllable, {distance, syllable, consumed, spelling_len});
+    const SyllableId spelling_id = (SyllableId)val;
+    for (auto accessor = const_cast<Prism&>(prism).QuerySpelling(spelling_id);
+         !accessor.exhausted(); accessor.Next()) {
+      const auto props = accessor.properties();
+      if (props.type >= kAbbreviation || props.is_correction)
+        continue;
+      const SyllableId syllable_id = accessor.syllable_id();
+      results->Alter(syllable_id,
+                     {distance, spelling_id, syllable_id, consumed,
+                      spelling_len, props.type});
+    }
   };
 
   for (; !queue.empty(); queue.pop()) {
@@ -425,7 +463,7 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
       queue.push({node, idx, rec.distance, key[idx], rec.inserts,
                   rec.insert_at, rec.spelling_len + 1});
       if (rec.distance < threshold) {
-        for (auto subst : keyboard_map[key[idx]]) {
+        for (auto subst : NeighborKeys(key[idx])) {
           queue.push({node, idx, rec.distance + 1, subst, rec.inserts,
                       rec.insert_at, rec.spelling_len + 1});
         }
@@ -449,6 +487,216 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
     }
   }
 }
+
+// WhaleIME: 音节词频先验 —— 词库里以该音节开头的、权重最高的那个词条的权重。
+// 它回答的是「这个音节能组出多常用的词」，用于在每段/每距离档名额有限时裁决
+// 保留哪几条纠错音节（旧口径是音节 id 小者优先，与可用性毫无关系，见 C18）。
+// 词条在 table 里按权重降序存放，取前 kPriorSamples 条的最大值即可，成本可忽略。
+static double SyllablePrior(Table* table, SyllableId syllable_id) {
+  if (!table || syllable_id < 0)
+    return 0.;
+  const int kPriorSamples = 4;
+  double best = 0.;
+  auto accessor = table->QueryWords(syllable_id);
+  for (int i = 0; i < kPriorSamples && !accessor.exhausted();
+       ++i, accessor.Next()) {
+    const table::Entry* entry = accessor.entry();
+    if (entry && entry->weight > best)
+      best = entry->weight;
+  }
+  return best;
+}
+
+bool NearSearchCorrector::Configure(const Script& script,
+                                    Prism& prism,
+                                    Table* table) {
+  catalog_.clear();
+  catalog_target_count_ = 0;
+  max_spelling_length_ = 0;
+  configured_ = false;
+  catalog_.reserve(script.size());
+  hash_map<SyllableId, double> prior_cache;
+
+  for (const auto& entry : script) {
+    if (entry.first.empty())
+      continue;
+    int value = -1;
+    if (!prism.GetValue(entry.first, &value)) {
+      LOG(ERROR) << "correction catalog key is absent from prism: "
+                 << entry.first;
+      continue;
+    }
+    CorrectionSpelling item{entry.first, (SyllableId)value, {}};
+    auto accessor = prism.QuerySpelling(item.spelling_id);
+    for (const auto& spelling : entry.second) {
+      if (accessor.exhausted()) {
+        LOG(ERROR) << "correction catalog and prism target count differ: "
+                   << entry.first;
+        break;
+      }
+      const auto props = accessor.properties();
+      // Prism::Build() 按 Script 中 Spelling 的顺序保存 descriptor；此处用同一
+      // 份已部署 Script 与 Prism 对齐取得实际音节 id，不把 spelling id 强转为音节 id。
+      if (spelling.properties.type < kAbbreviation &&
+          props.type < kAbbreviation && !props.is_correction) {
+        const SyllableId syllable_id = accessor.syllable_id();
+        auto target = std::find_if(
+            item.targets.begin(), item.targets.end(),
+            [syllable_id](const CorrectionTarget& target) {
+              return target.syllable_id == syllable_id;
+            });
+        if (target == item.targets.end()) {
+          auto cached = prior_cache.find(syllable_id);
+          double prior = 0.;
+          if (cached != prior_cache.end()) {
+            prior = cached->second;
+          } else {
+            prior = SyllablePrior(table, syllable_id);
+            prior_cache[syllable_id] = prior;
+          }
+          item.targets.push_back({syllable_id, props.type, prior});
+        } else if (props.type < target->spelling_type) {
+          target->spelling_type = props.type;
+        }
+      }
+      accessor.Next();
+    }
+    if (item.targets.empty())
+      continue;
+    max_spelling_length_ =
+        (std::max)(max_spelling_length_, item.text.length());
+    catalog_target_count_ += item.targets.size();
+    catalog_.push_back(std::move(item));
+  }
+
+  configured_ = !catalog_.empty();
+  if (!configured_)
+    LOG(ERROR) << "correction catalog is empty; correction scan is disabled";
+  if (::getenv("CORR_STATS")) {
+    fprintf(stderr,
+            "[corr] configure catalog=%zu catalog_targets=%zu "
+            "max_spelling_len=%zu configured=%d\n",
+            catalog_.size(), catalog_target_count_, max_spelling_length_,
+            configured_ ? 1 : 0);
+  }
+  return configured_;
+}
+
+static bool UseLegacyCorrectionSearch() {
+  static const bool legacy = [] {
+    const char* algorithm = ::getenv("CORR_ALGO");
+    return algorithm && ::strcmp(algorithm, "legacy") == 0;
+  }();
+  return legacy;
+}
+
+void NearSearchCorrector::ToleranceSearch(const Prism& prism,
+                                          const string& key,
+                                          Corrections* results,
+                                          size_t threshold) {
+  if (!results)
+    return;
+  results->legacy = UseLegacyCorrectionSearch();
+  results->configured = configured_;
+  results->catalog_size = catalog_.size();
+  results->catalog_targets = catalog_target_count_;
+  results->max_spelling_length = max_spelling_length_;
+  if (key.empty())
+    return;
+  if (results->legacy) {
+    LegacyToleranceSearch(prism, key, results, threshold);
+    return;
+  }
+  // 配置失败时保留精确图，但绝不悄悄回退到高成本 BFS。
+  if (!configured_)
+    return;
+
+  const uint8_t unreachable = (std::numeric_limits<uint8_t>::max)();
+  size_t dp_cells = 0;
+  const size_t max_columns = max_spelling_length_ + threshold + 1;
+  if (dp_buffer_.size() < 3 * max_columns)
+    dp_buffer_.resize(3 * max_columns);
+
+  for (const auto& item : catalog_) {
+    const string& spelling = item.text;
+    const size_t m = spelling.size();
+    const size_t n = (std::min)(key.size(), m + threshold);
+    const size_t columns = n + 1;
+    uint8_t* const rows = dp_buffer_.data();
+    // 只有第 0 行需要完整初始化；后续行的带内单元与两个边界都会覆盖，
+    // 带外值不会被插入/删除/换位读取。
+    std::fill(rows, rows + columns, unreachable);
+    const auto add_cost = [threshold, unreachable](uint8_t value,
+                                                   size_t cost) -> uint8_t {
+      const size_t sum = (size_t)value + cost;
+      return sum > threshold ? unreachable : (uint8_t)sum;
+    };
+
+    rows[0] = 0;
+    for (size_t j = 1; j <= (std::min)(n, threshold); ++j)
+      rows[j] = (uint8_t)j;
+
+    bool completed = true;
+    for (size_t i = 1; i <= m; ++i) {
+      const size_t j_begin = i > threshold ? i - threshold : 1;
+      const size_t j_end = (std::min)(n, i + threshold);
+      if (j_begin > j_end) {
+        completed = false;
+        break;
+      }
+      uint8_t* const current = rows + (i % 3) * columns;
+      const uint8_t* const previous = rows + ((i + 2) % 3) * columns;
+      const uint8_t* const previous2 = rows + ((i + 1) % 3) * columns;
+      current[0] = i <= threshold ? (uint8_t)i : unreachable;
+      // 行带每次最多平移一格；补两个边界即可，无需清空整行或整张矩阵。
+      if (j_begin > 1)
+        current[j_begin - 1] = unreachable;
+      if (j_end + 1 < columns)
+        current[j_end + 1] = unreachable;
+
+      uint8_t row_min = unreachable;
+      for (size_t j = j_begin; j <= j_end; ++j) {
+        uint8_t distance = add_cost(previous[j], 1);  // 插入
+        distance = (std::min)(distance, add_cost(current[j - 1], 1));  // 删除
+        distance = (std::min)(
+            distance,
+            add_cost(previous[j - 1],
+                     SubstCost(spelling[i - 1], key[j - 1])));
+        if (i > 1 && j > 1 && spelling[i - 2] == key[j - 1] &&
+            spelling[i - 1] == key[j - 2]) {
+          distance = (std::min)(distance, add_cost(previous2[j - 2], 2));
+        }
+        current[j] = distance;
+        row_min = (std::min)(row_min, distance);
+        ++dp_cells;
+      }
+      if (row_min > threshold) {
+        completed = false;
+        break;
+      }
+    }
+    if (!completed)
+      continue;
+
+    const uint8_t* const final_row = rows + (m % 3) * columns;
+    const size_t j_begin = m > threshold ? m - threshold : 1;
+    const size_t j_end = (std::min)(n, m + threshold);
+    for (size_t j = j_begin; j <= j_end; ++j) {
+      const size_t distance = final_row[j];
+      if (distance == 0 || distance > threshold)
+        continue;
+      if (m > j * 2 || j > m * 2)
+        continue;
+      for (const auto& target : item.targets) {
+        results->Alter(target.syllable_id,
+                       {distance, item.spelling_id, target.syllable_id, j, m,
+                        target.spelling_type, target.prior});
+      }
+    }
+  }
+  results->dp_cells += dp_cells;
+}
+
 void CorrectorComponent::Unified::ToleranceSearch(const Prism& prism,
                                                   const string& key,
                                                   Corrections* results,

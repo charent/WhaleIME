@@ -43,32 +43,76 @@ class SymDeleteCollector {
 
 namespace corrector {
 using Distance = size_t;
-struct Correction {
-  size_t distance;
-  SyllableId syllable;
-  size_t length;
-  // WhaleIME: 该音节的拼写长度（字母数）。与 length（吃掉多少按键）的差值
-  // 就是「补了几个字母 / 多打了几个字母」：差 0（换位、错键）应当排在
-  // 「删掉两个键才凑出来的音」前面，见 syllabifier 里限流的取优口径。
-  size_t spelling_length = 0;
+
+struct CorrectionTarget {
+  SyllableId syllable_id = -1;
+  SpellingType spelling_type = kNormalSpelling;
+  // 该音节的词频先验（见 Correction::prior），在 Configure 时算一次。
+  double prior = 0.;
 };
-// WhaleIME: 键 = 音节 + 消耗跨度（见文件头）。跨度不会超过输入长度，这里按
-// 「高 20 位放音节、低 20 位放跨度」拼成 uint64_t，取值与平台无关。
+
+struct CorrectionSpelling {
+  string text;
+  SyllableId spelling_id = -1;
+  vector<CorrectionTarget> targets;
+};
+
+struct Correction {
+  size_t distance = 0;
+  SyllableId spelling_id = -1;   // Prism 拼写 id，仅供 QuerySpelling()
+  SyllableId syllable_id = -1;   // 实际音节 id，用于去重和图边
+  size_t length = 0;             // 消费的输入字节数
+  size_t spelling_length = 0;    // 有效拼写的字节数
+  SpellingType spelling_type = kNormalSpelling;
+  // WhaleIME: 该音节的词频先验（词库里以它为起点的最常用词条的权重）。
+  // 局部名额截断时用它裁决「哪几条纠错音节值得进图」—— 与「这个音节能组出多常用的
+  // 词」正相关，取代原来的「音节 id 小者优先」（id 与可用性无关）。见 C18。
+  double prior = 0.;
+};
+
+// WhaleIME: 键 = 实际音节 + 消耗跨度。高 20 位放实际音节 id、低 20 位放
+// 跨度；当前词表音节数和单次输入长度均远小于 20 位上限，扩大范围时必须同步改键布局。
 class Corrections : public hash_map<uint64_t, Correction> {
  public:
-  static uint64_t Key(SyllableId syllable, size_t length) {
-    return ((uint64_t)syllable << 20) | (uint64_t)(length & 0xFFFFF);
+  static uint64_t Key(SyllableId syllable_id, size_t length) {
+    static_assert(sizeof(SyllableId) <= sizeof(uint32_t),
+                  "Corrections key requires a 32-bit syllable id");
+    return ((uint64_t)syllable_id << 20) | (uint64_t)(length & 0xFFFFF);
   }
-  /// Update for better correction
-  /// \param syllable
-  /// \param correction
-  inline void Alter(SyllableId syllable, Correction correction) {
-    const uint64_t key = Key(syllable, correction.length);
+
+  inline void Alter(SyllableId syllable_id, const Correction& correction) {
+    if (correction.distance == 0 || correction.length == 0)
+      return;
+    ++raw_hits;
+    const uint64_t key = Key(syllable_id, correction.length);
     auto it = find(key);
-    if (it == end() || correction.distance < it->second.distance) {
-      (*this)[key] = correction;
+    if (it == end()) {
+      emplace(key, correction);
+      return;
     }
-  };
+    ++duplicate_targets;
+    const Correction& current = it->second;
+    bool better = correction.distance < current.distance;
+    if (correction.distance == current.distance) {
+      if (correction.spelling_type != current.spelling_type) {
+        better = correction.spelling_type < current.spelling_type;
+      } else {
+        better = correction.spelling_id < current.spelling_id;
+      }
+    }
+    if (better)
+      it->second = correction;
+  }
+
+  // CORR_STATS=1 使用的本次起点统计；不参与纠错语义。
+  bool legacy = false;
+  bool configured = false;
+  size_t catalog_size = 0;
+  size_t catalog_targets = 0;
+  size_t max_spelling_length = 0;
+  size_t dp_cells = 0;
+  size_t raw_hits = 0;
+  size_t duplicate_targets = 0;
 };
 }  // namespace corrector
 
@@ -134,14 +178,28 @@ class EditDistanceCorrector : public Corrector, public Prism {
                                          corrector::Distance threshold);
 };
 
+class Table;
+
 class RIME_DLL NearSearchCorrector : public Corrector {
  public:
   NearSearchCorrector() = default;
   ~NearSearchCorrector() override = default;
+
+  // 从当前已部署 schema 的有效 Script 和对应 Prism 构建一次扫描目录。
+  // table 用于给每个音节取词频先验（Correction::prior），可为空。
+  bool Configure(const Script& script, Prism& prism, Table* table = nullptr);
   void ToleranceSearch(const Prism& prism,
                        const string& key,
                        corrector::Corrections* results,
                        size_t tolerance) override;
+
+ private:
+  vector<corrector::CorrectionSpelling> catalog_;
+  size_t catalog_target_count_ = 0;
+  size_t max_spelling_length_ = 0;
+  bool configured_ = false;
+  // 三行滚动 DP：当前行、上一行、上两行（换位）；跨顶点复用，避免反复分配。
+  vector<uint8_t> dp_buffer_;
 };
 
 template <class... Cs>

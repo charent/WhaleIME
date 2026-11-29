@@ -5,19 +5,23 @@
 # 当前补丁清单（cpp/README.md「librime 源码树改动」要与这里同步）：
 #   1. rime-no-logging-android.h       -> src/rime/no_logging.h        （日志宏改写 logcat）
 #   2. rime-corrector-whale.cc         -> src/rime/dict/corrector.cc   （纠错邻键表补全 +
-#        四操作编辑自动机：替换(1)/插入(漏打,1)/删除(多打,1)/换位(2)，代价=误按次数；
-#        插入允许**一段连写漏字**（最多 2 个，且必须同位置连写）—— shg→shang 这类
-#        少打两个字母的音节原先完全走不到；另有「拼写长度/按键数比例」闸门，
-#        3 个按键被 1~2 个字母的音节吃掉（hoa→a）或补出 7 个字母（hoa→asakawa）
-#        一律不算误按）
+#        默认使用有效 Script 目录上的有界加权 Damerau-Levenshtein 扫描：
+#        替换(1)/插入(漏打,1)/删除(多打,1)/换位(2)，只返回 distance>0 的结果；
+#        CORR_ALGO=legacy 仅供测试台回退旧 BFS，目录配置失败不会静默回退）
 #   3. rime-syllabifier-whale.cc       -> src/rime/algo/syllabifier.cc （纠错五连修：
 #        阈值 5→2 / 惩罚按编辑距离缩放 / 补全改从精确前沿生长，不再被纠错边禁用 /
 #        同段同音节的拼写属性整条取优，纠错边不再被简拼边洗成精确边；撞车时输掉的
 #        纠错解释在裁剪后以纠错边补回，简拼与纠错都留得住 /
-#        每段纠错音节限流到 6 条（按误按距离分档，每档 4 条）—— 纠错音节数量直接决定
-#        组句路径数，不限流时 yiuxiwanjia 第 11 键 213ms（11 键累计 1.23s），限流后
-#        12ms/键、累计 61ms，误按召回还小幅提升。CORR_MAX_SYLLABLES 覆盖默认值，
+#        每段纠错音节限流到 5 条（按误按距离分档，每档 4 条；每起点总计 16 条）——
+#        纠错音节数量直接决定组句路径数，不限流时 yiuxiwanjia 第 11 键 213ms
+#        （11 键累计 1.23s），限流后 12ms/键、累计 61ms，误按召回还小幅提升。
+#        CORR_MAX_SYLLABLES / CORR_MAX_PER_START / CORR_MAX_PER_DISTANCE 覆盖默认值，
 #        CORR_STATS=1 打点。
+#        2026-11-30：名额不再被「音节 id 小」的无效解释占住之后，每起点 24→16、每段
+#        6→5（多给的名额只放大图、不增召回：285 键 1,696 → 1,149ms）；取优的最后一道
+#        tie-break 从音节 id 换成音节词频先验（Correction::prior）；并取消「同一音节同一
+#        距离档只留一条跨度」的去重 —— 它会把 shang 的 span=4 解释删掉，上海（shang'hai）
+#        因此整条组不出来。见 docs/pinyin-correction-debugging.md 的 C20。
 #        另有：纠错边的终点顶点不参与「按拼写类型裁剪」—— 否则纠错只能发生在最后一个
 #        音节（shgyici 的上一次要求第一个音节就是纠错，顶点被删，整条路径组不出来））
 #   4. rime-script-translator-whale.cc -> src/rime/gear/script_translator.cc
@@ -38,6 +42,9 @@
 #         按键时，「原样优先」失效 —— 编码长度 == 输入长度的改键条目（数字 shu'zi）按
 #         词频直接出，且这类桶的 cover 固定为 end_pos（Slot::fixed_cover），免得桶头
 #         一跳就把整桶的简拼词冲散。
+#         2026-11-30：纠错候选的展示上限 4 → 8（CORR_DISPLAY_LIMIT 可覆盖）。旧的 4 是给
+#         「桶内靠音节 id / 覆盖长度排序」兜噪声用的；排序换成音节词频先验之后，只放 4 条
+#         会成片截掉正确答案（单键误按 tail 召回 216 → 221、missing 93 → 87）。
 #         2026-11-19：简拼串的满覆盖桶改为按「词条权重 − 拼写长度偏差」整桶重排
 #         （RerankAbbrevSlot，偏差 = 词条字母数 − 按键数），并撤掉该桶的「原样优先」
 #         —— 缩写猜测（临死时 = l|si|shi、试过一次 = sh|g|yi|ci）与改过一两键的真词
@@ -49,12 +56,22 @@
 #   5a. rime-corrector-whale.h -> src/rime/dict/corrector.h
 #        （Corrections 的键从「音节」改成「音节 + 消耗跨度」：同一音节在同一处可能有
 #         多条跨度的解释，只按音节去重会把长跨度那条丢掉，多音节纠错因此组不出来；
-#         Correction 另带 spelling_length 供「长度偏差」排序）
+#         Correction 另带 spelling_length 供「长度偏差」排序、prior 供名额不足时按
+#         「这个音节能组出多常用的词」裁决（SyllablePrior，2026-11-30））
 #   5b. rime-table-translator-whale.cc -> src/rime/gear/table_translator.cc
 #        （LazyTableTranslation 大小写兜底：原码整词查不到时依次用全大写、全小写再查一遍，
 #         GPU/USB/PDF/HTTP 这类按大写存的缩写词才能被 gpu/usb 敲出来，反向也成立；单键
 #         输入不走兜底，且中文方案单键只解释成拼音前缀 —— 编码就是该字母的整词命中词条
 #         （A/B/K、c#/c++）整条丢掉，只留补全，否则从/才/吃 会被挤到后面）
+#   5c. rime-vocabulary-whale.h -> src/rime/dict/vocabulary.h
+#        （DictEntry 末尾增加运行时 correction_distance，不参与 table/userdb 序列化）
+#   5d. rime-poet-whale.h -> src/rime/gear/poet.h
+#        （Poet 每实例保存整条路径累计误按预算与统计）
+#   5e. rime-poet-whale.cc -> src/rime/gear/poet.cc
+#        （两个组句入口都执行累计误按预算；Beam 以末词 + 累计误按数区分状态；
+#         无 grammar 但预算有限时也走 BeamSearch）
+#        2026-11-30：累计预算默认 2 → 3（三误按本来就要 3 次编辑；旧排序下预算 3 的
+#        负结论见 C19，改排序后双/单误按都更好，见 C20）。
 #   6. rime-dict-compiler-whale.cc -> src/rime/dict/dict_compiler.cc
 #        （部署链修复：本项目的 assets 只有预编译 *.table.bin / *.prism.bin，没有词库源，
 #         上游在这里有两处致命行为 ——
@@ -132,6 +149,28 @@ if ($InstallDir) {
   }
 }
 
+# vocabulary.h：DictEntry 的运行时累计纠错距离；源码树和 install include 必须同代。
+$vocabularyPatch = Join-Path $PSScriptRoot 'rime-vocabulary-whale.h'
+Copy-Item $vocabularyPatch (Join-Path $SrcRoot 'librime-1.17.0\src\rime\dict\vocabulary.h') -Force
+if ($InstallDir) {
+  $installedVocabulary = Join-Path $InstallDir 'include\rime\dict\vocabulary.h'
+  if (Test-Path $installedVocabulary) {
+    Copy-Item $vocabularyPatch $installedVocabulary -Force
+  }
+}
+
+# poet.h/.cc：累计误按进入 Line 和 Beam 状态；安装头文件同步覆盖。
+$poetHeaderPatch = Join-Path $PSScriptRoot 'rime-poet-whale.h'
+Copy-Item $poetHeaderPatch (Join-Path $SrcRoot 'librime-1.17.0\src\rime\gear\poet.h') -Force
+Copy-Item (Join-Path $PSScriptRoot 'rime-poet-whale.cc') `
+  (Join-Path $SrcRoot 'librime-1.17.0\src\rime\gear\poet.cc') -Force
+if ($InstallDir) {
+  $installedPoet = Join-Path $InstallDir 'include\rime\gear\poet.h'
+  if (Test-Path $installedPoet) {
+    Copy-Item $poetHeaderPatch $installedPoet -Force
+  }
+}
+
 # dict_compiler.cc：部署链修复（无词库源时不重建空表 + prism 音节表兜底），
 # 没有这处修复设备端 redeploy 会写出空表/空 prism，直接导致零候选（见文件头）
 Copy-Item (Join-Path $PSScriptRoot 'rime-dict-compiler-whale.cc') `
@@ -147,6 +186,9 @@ $patched = @(
   (Join-Path $SrcRoot 'librime-1.17.0\src\rime\gear\script_translator.cc'),
   (Join-Path $SrcRoot 'librime-1.17.0\src\rime\gear\table_translator.cc'),
   (Join-Path $SrcRoot 'librime-1.17.0\src\rime\algo\spelling.h'),
+  (Join-Path $SrcRoot 'librime-1.17.0\src\rime\dict\vocabulary.h'),
+  (Join-Path $SrcRoot 'librime-1.17.0\src\rime\gear\poet.h'),
+  (Join-Path $SrcRoot 'librime-1.17.0\src\rime\gear\poet.cc'),
   (Join-Path $SrcRoot 'librime-1.17.0\src\rime\dict\dict_compiler.cc')
 )
 foreach ($f in $patched) {

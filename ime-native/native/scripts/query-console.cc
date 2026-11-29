@@ -3,6 +3,11 @@
 //       空行 = 清空 Composer；#schema <id> = 切方案。
 // 命令行：query_console [share] [user] [max]   —— max 默认 20；
 //       排查「候选是不是排在很后面」时传大一点（如 80），配合误按语料使用。
+// 纠错 A/B：CORR_ALGO=scan（默认）| legacy；CORR_MAX_TOTAL_EDITS=3（0 不限）；
+//       CORR_MAX_PER_START=16（0 不限）；CORR_MAX_SYLLABLES=5（0 不限）；
+//       CORR_MAX_PER_DISTANCE=4（非正恢复默认）；CORR_DISPLAY_LIMIT=8（纠错候选展示
+//       上限）；CORR_STATS=1 打印扫描、去重和 Beam 统计。
+//       这些开关不改变 @ 逐键、~ 退格及其他命令协议。
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -36,9 +36,25 @@ static size_t CorrMaxSyllablesPerSegment() {
   static const size_t limit = [] {
     const char* env = ::getenv("CORR_MAX_SYLLABLES");
     if (!env)
-      return (size_t)6;
+      return (size_t)5;
     int v = ::atoi(env);
     return v > 0 ? (size_t)v : (size_t)0;
+  }();
+  return limit;
+}
+
+// 每个起点跨全部 consumed 长度的纠错边总上限；0 表示不限制。
+static size_t CorrMaxCorrectionsPerStart() {
+  static const size_t limit = [] {
+    const char* env = ::getenv("CORR_MAX_PER_START");
+    // 16（2026-11-30 实测）：名额不再被「音节 id 小」的无效解释占住之后，
+    // 16 比 24 更好 —— 每段多出来的 8 条几乎都是同距离档的低先验音节，
+    // 它们只增加音节图规模（组句变慢）而不增加召回。285 键耗时 1031ms（24 时 1624ms），
+    // 三套误按语料反而都升（见 docs/pinyin-correction-debugging.md C20）。
+    if (!env)
+      return (size_t)16;
+    const int value = ::atoi(env);
+    return value >= 0 ? (size_t)value : (size_t)16;
   }();
   return limit;
 }
@@ -53,7 +69,23 @@ static size_t CorrMaxSyllablesPerSegment() {
 // 分档之后每个距离档都有保底名额：错 1 键的照旧先出，错 2 键的不再被 id 挤光。
 // 取 4 与总上限 6 配合（错 1 键 4 条 + 错 2 键 2 条）：既不改变音节图的最大规模
 // （组句耗时由纠错音节数量决定），又能让 hoafe 的 hao、lsishi 的 lao 留在图上。
-constexpr size_t kMaxCorrectionsPerDistance = 4;
+//
+// `CORR_MAX_PER_DISTANCE` 覆盖默认值（测试台 A/B 用，见 docs/pinyin-correction-debugging.md）。
+// 2026-11-29 实测：把它放大到 8/12 并不能让「漏打字母」类纠错（shg→shang、niha→hao）
+// 进图 —— 同一距离档内「长度偏差 0」的同长度重解释（ang/eng/sha、ba/ga/na）按偏差
+// 永远排在前面，先把名额占满；而放宽它换来的长跨度整句候选会打乱既有排序
+// （hoafe 的第一名会从 好的 变成 价格）。要修那一类问题必须动「取优规则」本身，
+// 不能靠放大限额。
+static size_t CorrMaxCorrectionsPerDistance() {
+  static const size_t limit = [] {
+    const char* env = ::getenv("CORR_MAX_PER_DISTANCE");
+    if (!env)
+      return (size_t)4;
+    const int value = ::atoi(env);
+    return value > 0 ? (size_t)value : (size_t)4;
+  }();
+  return limit;
+}
 
 using Vertex = pair<size_t, SpellingType>;
 using VertexQueue =
@@ -107,6 +139,14 @@ struct DiscardedCorrection {
   EdgeProperties props;
 };
 
+struct SyllableMatch {
+  SyllableId spelling_id = -1;
+  SyllableId target_syllable_id = -1;  // -1：精确匹配，展开全部实际音节
+  size_t length = 0;
+  size_t correction_distance = 0;      // 0：精确匹配
+  size_t length_deviation = 0;
+};
+
 int Syllabifier::BuildSyllableGraph(const string& input,
                                     Prism& prism,
                                     SyllableGraph* graph) {
@@ -118,6 +158,10 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   const double t_begin = stats ? CorrNowMs() : 0;
   double t_prefix = 0.0, t_corr = 0.0, t_expand = 0.0;
   size_t n_prefix = 0, n_corr_calls = 0, n_corr_syllables = 0;
+  size_t n_corr_raw = 0, n_corr_duplicates = 0, n_dp_cells = 0;
+  size_t n_selected = 0;
+  size_t catalog_size = 0, catalog_targets = 0, max_spelling_length = 0;
+  const char* corr_algorithm = "none";
 
   size_t farthest = 0;
   // WhaleIME: 精确匹配（非纠错）到达的最远位置。
@@ -163,24 +207,19 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     DLOG(INFO) << "current_pos: " << current_pos
                << ", begin_pos: " << begin_pos;
 
-    // see where we can go by advancing a syllable
-    vector<Prism::Match> matches;
-    // WhaleIME: 精确拼写的 (音节, 跨度)。旧实现只记音节 id，于是「同一音节在另一个
-    // 跨度上靠纠错命中」也会被当成原样（is_correction 被漏标）。
-    set<uint64_t> exact_spellings;
-    // WhaleIME: (音节, 跨度) -> 纠错编辑距离（惩罚按距离缩放，替代上游的固定值）
-    hash_map<uint64_t, size_t> correction_distances;
+    // 精确匹配和纠错匹配共用同一图边构建流程，但纠错只展开声明的实际音节。
+    vector<Prism::Match> exact_matches;
+    vector<SyllableMatch> matches;
     auto current_input = input.substr(begin_pos);
     double t0 = stats ? CorrNowMs() : 0;
-    prism.CommonPrefixSearch(current_input, &matches);
+    prism.CommonPrefixSearch(current_input, &exact_matches);
+    for (const auto& m : exact_matches)
+      matches.push_back({m.value, -1, (size_t)m.length, 0, 0});
     if (stats) {
       t_prefix += CorrNowMs() - t0;
       ++n_prefix;
     }
     if (corrector_) {
-      for (auto& m : matches) {
-        exact_spellings.insert(Corrections::Key(m.value, m.length));
-      }
       Corrections corrections;
       t0 = stats ? CorrNowMs() : 0;
       corrector_->ToleranceSearch(prism, current_input, &corrections,
@@ -189,26 +228,21 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         t_corr += CorrNowMs() - t0;
         ++n_corr_calls;
         n_corr_syllables += corrections.size();
+        n_corr_raw += corrections.raw_hits;
+        n_corr_duplicates += corrections.duplicate_targets;
+        n_dp_cells += corrections.dp_cells;
+        catalog_size = corrections.catalog_size;
+        catalog_targets = corrections.catalog_targets;
+        max_spelling_length = corrections.max_spelling_length;
+        corr_algorithm = corrections.legacy ? "legacy" : "scan";
       }
-      // WhaleIME 2026-11-10: 每段（同 consumed 长度）最多带 K 条纠错音节进音节图。
-      //
-      // 动机（量测见 scripts/query-console.cc 的 CORR_STATS）：
-      //   `yiuxiwanjia` 的音节图只有 12 个顶点 / 38 条边，却挂了 700 条拼写，其中
-      //   585 条是纠错音节。组句（Poet::MakeSentence 的 BeamSearch）按
-      //   「7 条候选行 × 每条出边 × 每条边的词条」调 Grammar::Evaluate，
-      //   而纠错音节对应的词条成片（每个音节几十条同音词），于是组句耗时随按键数
-      //   平方增长：第 11 键 100 ms，11 键累计 350 ms —— 就是用户感觉到的卡。
-      //   组音节图本身（含纠错 BFS）只占 1 ms，爆炸点在「纠错音节数量 → 组句路径数」。
-      //
-      // 取优次序：误按少优先 → 音节的字数和吃掉的按键数**越接近越好**
-      // （同长度的换位/错键，优于删掉两个键才凑出来的音节，见 hoafe 的 hao
-      // vs ba/ga：`hoa` 换位成 `hao` 只用掉一个换位，`ba`/`ga` 要删掉 h 和 o）
-      // → 吃掉的按键多优先。同一段超出上限时丢弃尾部（不参与组句，也不出现
-      // 在候选里）—— 所以「截断规则」直接决定哪些纠错能被组出来。
+
       vector<const Correction*> ranked;
       ranked.reserve(corrections.size());
-      for (const auto& c : corrections)
-        ranked.push_back(&c.second);
+      for (const auto& c : corrections) {
+        if (c.second.distance > 0)
+          ranked.push_back(&c.second);
+      }
       std::stable_sort(
           ranked.begin(), ranked.end(),
           [](const Correction* a, const Correction* b) {
@@ -222,43 +256,49 @@ int Syllabifier::BuildSyllableGraph(const string& input,
                                                : b->length - b->spelling_length;
             if (deviation_a != deviation_b)
               return deviation_a < deviation_b;
+            // WhaleIME 2026-11-30: 名额有限时按「这个音节能组出多常用的词」裁决
+            // （见 Correction::prior / SyllablePrior）。旧口径是音节 id 小者优先，
+            // 与可用性毫无关系：shanhai 的 span=4 档里 zhan/suan/san/han 先占满
+            // 4 个名额，shang（上）只因为 id 大就被丢掉 —— 上海（shang'hai）
+            // 整条路径组不出来。
+            if (a->prior != b->prior)
+              return a->prior > b->prior;
             if (a->length != b->length)
               return a->length > b->length;
-            return a->syllable < b->syllable;
+            return a->syllable_id < b->syllable_id;
           });
+      // WhaleIME 2026-11-30: 同一音节的**每条跨度都是不同的解释**，不再按
+      // 「音节 + 距离」去重。去重会把「同一个音节的另一条跨度」丢掉，而不同跨度
+      // 落在不同的结束顶点上，是不同词条的前提：shanhai 里 shang 既能吃 5 字节
+      // （shanh，h→g 替换）也能吃 4 字节（shan 后补 g），上海（shang + 4..7 的 hai）
+      // 只认后一条；去重留下偏差更小的 5 字节那条，上海就整条消失。
+      // 图规模由下面的三层名额（每段 / 每档 / 每起点）兜住，不靠去重。
       hash_map<size_t, size_t> taken_per_length;
       hash_map<uint64_t, size_t> taken_per_length_distance;
-      // WhaleIME: 同一音节在同一距离档只保留一条跨度（取偏差最小、吃掉输入最多的
-      // 那条，由上面的排序保证）。多跨度是「多音节纠错」能组出来的前提
-      // （hoafe 的 hao 要 3 字节版本，cha 才不能独占首位），但一个音节带两条以上
-      // 跨度只是同一件事的重复解释 —— 组句的路径数随边的数量指数增长，这里把它压住。
-      set<uint64_t> spanned_syllables;
       const size_t max_corrections_per_segment = CorrMaxSyllablesPerSegment();
+      const size_t max_corrections_per_start = CorrMaxCorrectionsPerStart();
+      size_t taken_at_current_start = 0;
       for (const Correction* c : ranked) {
+        if (max_corrections_per_start &&
+            taken_at_current_start >= max_corrections_per_start)
+          break;
         size_t& taken = taken_per_length[c->length];
         if (max_corrections_per_segment &&
             taken >= max_corrections_per_segment)
           continue;
         size_t& taken_at_distance =
             taken_per_length_distance[Corrections::Key(c->length, c->distance)];
-        if (taken_at_distance >= kMaxCorrectionsPerDistance)
+        if (taken_at_distance >= CorrMaxCorrectionsPerDistance())
           continue;
-        if (!spanned_syllables
-                 .insert(Corrections::Key(c->syllable, c->distance))
-                 .second)
-          continue;
-        for (auto accessor = prism.QuerySpelling(c->syllable);
-             !accessor.exhausted(); accessor.Next()) {
-          auto props = accessor.properties();
-          if (props.type == kNormalSpelling && !props.is_correction) {
-            matches.push_back({c->syllable, c->length});
-            correction_distances[Corrections::Key(c->syllable, c->length)] =
-                c->distance;
-            ++taken;
-            ++taken_at_distance;
-            break;
-          }
-        }
+        const size_t deviation = c->spelling_length > c->length
+                                     ? c->spelling_length - c->length
+                                     : c->length - c->spelling_length;
+        matches.push_back({c->spelling_id, c->syllable_id, c->length,
+                           c->distance, deviation});
+        ++taken;
+        ++taken_at_distance;
+        ++taken_at_current_start;
+        ++n_selected;
       }
     }
 
@@ -277,36 +317,33 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         bool matches_input = (current_pos == 0 && end_pos == input.length());
         SpellingMap& spellings(end_vertices[end_pos]);
         SpellingType end_vertex_type = kInvalidSpelling;
-        // when spelling algebra is enabled,
-        // a spelling evaluates to a set of syllables;
-        // otherwise, it resembles exactly the syllable itself.
-        SpellingAccessor accessor(prism.QuerySpelling(m.value));
+        // spelling id 用于查 Prism；纠错 match 只保留它声明的实际音节，
+        // 不能把同一大写键码或模糊音拼写下的其他音节重新展开。
+        SpellingAccessor accessor(prism.QuerySpelling(m.spelling_id));
         while (!accessor.exhausted()) {
           SyllableId syllable_id = accessor.syllable_id();
           EdgeProperties props(accessor.properties());
-          if (strict_spelling_ && matches_input &&
+          const bool correction = m.correction_distance > 0;
+          if (m.target_syllable_id >= 0 &&
+              syllable_id != m.target_syllable_id) {
+            accessor.Next();
+            continue;
+          }
+          if (correction &&
+              (props.type >= kAbbreviation || props.is_correction)) {
+            accessor.Next();
+            continue;  // 纠错只接受 Normal/Fuzzy，简拼与补全仍走精确图
+          }
+          if (strict_spelling_ && matches_input && !correction &&
               props.type != kNormalSpelling) {
             // disqualify fuzzy spelling or abbreviation as single word
           } else {
             props.end_pos = end_pos;
-            // add a syllable with properties to the edge's
-            // spelling-to-syllable map
-            // WhaleIME: 这个 (音节, 跨度) 是不是靠改键命中的。按「音节 + 跨度」
-            // 判定：同一音节在别的跨度上是精确拼写，不代表这一条边也是原样。
-            const uint64_t spelling_key =
-                Corrections::Key(m.value, m.length);
-            if (corrector_ &&
-                exact_spellings.find(spelling_key) == exact_spellings.end()) {
+            if (correction) {
               props.is_correction = true;
-              // WhaleIME: 每错一个键扣一次 log(0.01)。
-              // 上游不区分改 1 个键还是 3 个键，"ndj"→"mei" 与手误一档。
-              auto dist = correction_distances.find(spelling_key);
-              const size_t distance =
-                  dist == correction_distances.end() ? 1 : dist->second;
-              // WhaleIME: 误按键数随边一起带出去 —— 候选排序按「改了几个键」扣分，
-              // 不按「改写了几个字节」（见 script_translator 的 RankKey）。
-              props.correction_distance = distance;
-              props.credibility = kCorrectionCredibility * distance;
+              props.correction_distance = m.correction_distance;
+              props.credibility =
+                  kCorrectionCredibility * m.correction_distance;
               correction_end_positions.insert(end_pos);
             }
             auto it = spellings.find(syllable_id);
@@ -509,11 +546,18 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     }
     fprintf(stderr,
             "[corr] input=%zu farthest=%zu vertices=%zu edges=%zu "
-            "spellings=%zu(corr %zu) prefix=%.2fms/%zu corr=%.2fms/%zu "
-            "calls/%zu sylls expand=%.2fms total=%.2fms\n",
+            "spellings=%zu(corr %zu) algo=%s catalog=%zu catalog_targets=%zu "
+            "max_spelling_len=%zu dp_cells=%zu raw_hits=%zu dedup_hits=%zu "
+            "selected=%zu duplicate_targets=%zu scan_ms=%.2f "
+            "per_start_budget=%zu per_distance_budget=%zu "
+            "prefix_ms=%.2f/%zu calls=%zu expand_ms=%.2f total_ms=%.2f\n",
             input.length(), farthest, graph->vertices.size(), edges, spellings,
-            corr_spellings, t_prefix, n_prefix, t_corr, n_corr_calls,
-            n_corr_syllables, t_expand, CorrNowMs() - t_begin);
+            corr_spellings, corr_algorithm, catalog_size, catalog_targets,
+            max_spelling_length, n_dp_cells, n_corr_raw, n_corr_syllables,
+            n_selected, n_corr_duplicates, t_corr,
+            CorrMaxCorrectionsPerStart(), CorrMaxCorrectionsPerDistance(),
+            t_prefix, n_prefix, n_corr_calls, t_expand,
+            CorrNowMs() - t_begin);
   }
 
   Transpose(graph);
