@@ -729,6 +729,13 @@ object RimeEngine {
             showCandidates = buildList {
                 val words = Rime.getAssociateList(text)
                 val extras = CustomEngine.predictAssociationWordsChinese(text)
+                // 用户自己教的词优先于词库续写：词库里有「触发频率」时，上屏「触发」的
+                // 第一联想必须是「频率」，而不是 Rime 按词频给出的「式」。带 CUSTOM_TAG
+                // 由 KeyDispatcher 直接提交，不经过 Rime 联想选词（那边的下标是联想列表内
+                // 偏移，与这里的展示下标对不上，见 selectAssociation）。
+                if (AppPrefs.getInstance().input.userDictEnable.getValue()) {
+                    addAll(UserWordManager.associate(text).map { CandidateListItem(CUSTOM_TAG, it) })
+                }
                 // 日期这类强建议排最前：候选栏一屏只放得下五六条，放在续写词后面就看不见了
                 addAll(extras.leading.map { CandidateListItem("", it) })
                 val firstFive = words.take(5)
