@@ -171,17 +171,30 @@ object RimeEngine {
         val keyCode = event.keyCode
         val keyChar = if (keyCode == KeyEvent.KEYCODE_APOSTROPHE) if (isFinish()) '/'.code else '\''.code
             else event.unicodeChar
-        // 用户继续按键 = 放弃分段选择，回到整串组合；
+        // 用户继续按键 = 放弃分段组句，回到整串组合；
         // 读音试打也到此为止：改写后的组合串就是用户现在的输入，不再提供还原
-        clearSegmentFocus()
+        endSegmentSession()
         readingRewriteInput = null
         if (keyRecordStack.pushKey(event)) Rime.processKey(keyChar, event.action)
         updateCandidatesOrCommitText()
     }
 
+    /**
+     * 删键。
+     *
+     * 分段组句里「已确认的字」由调用方用 [undoSegmentPick] 先撤回（见
+     * `KeyDispatcher`）：这里只管删编码。聚焦态下组合串只剩被聚焦的那一段，
+     * 直接删会删到那一段里，所以先把它整串还原回剩余编码再删最后那个字母。
+     */
     fun onDeleteKey() {
-        clearSegmentFocus()
         readingRewriteInput = null
+        if (isSegmentFocused) {
+            val remainder = focusedSegments.joinToString("")
+            clearSegmentFocus()
+            Rime.setInput(remainder)
+        } else {
+            endSegmentSession()
+        }
         keyRecordStack.processDelAction()
         updateCandidatesOrCommitText()
     }
@@ -206,10 +219,27 @@ object RimeEngine {
     private fun firstRealCandidateIndex(): Int =
         showCandidates.indexOfFirst { it.comment != CUSTOM_TAG && it.comment != GREEK_TAG }
 
-    // ---------------------------------------------------------------- 分段选择
+    // ---------------------------------------------------------------- 分段组句
 
-    /** 分段选择态：聚焦时的原始输入（raw input，如 "bsi"）与各段（如 [b, si]） */
-    private var focusedOriginalInput: String? = null
+    /**
+     * 分段组句会话：从用户点第一段（或点第一条分段候选）开始，到剩余编码全部消费完结束。
+     *
+     * 会话 = **已确认的文字**（由调用方攒着，见 `KeyDispatcher.pickSegmentCandidate`）
+     * + **引擎里还没消费的剩余编码**。核心约定：组合串永远是「剩余编码整串」，
+     * 而不是被逐段切碎的单段 —— 每消费掉一部分就把剩下那截原样交还引擎重新分词。
+     *
+     * 为什么必须这样：引擎的纠错（邻键误按、模糊音）是对**整段编码**做音节图搜索的。
+     * 把 `mso` 拆成 `m` / `s` / `o` 三段分别喂给引擎，`mso → mao`（s、a 相邻误按）
+     * 这条纠错路径永远不会被搜到，只剩下 `m` 的补全 `mao`（只覆盖那一个字母），
+     * 于是「jianmso 想打键帽」就变成「键 + 帽(只消费 m) + 继续选 s / o」。
+     */
+    private var segmentSessionInput: String? = null
+
+    /** 会话开始时的分词（如 [jian, m, s, o]），用于判断整串是否全拼、能否记用户词 */
+    private var segmentSessionSegments: List<String> = emptyList()
+    private var segmentSessionActive = false
+
+    /** 「只看某一段」的聚焦态：聚焦时的各段（如 [b, si]）与被聚焦的下标 */
     private var focusedSegments: List<String> = emptyList()
     private var focusedIndex = -1
 
@@ -226,30 +256,78 @@ object RimeEngine {
     fun segments(): List<String> =
         Rime.compositionText.split("'").filter { it.isNotBlank() }
 
-    /** 是否处于「分段选择」态（此时候选只属于某一段） */
+    /** 是否处于分段组句会话中（含「只看某一段」的聚焦态） */
+    val hasSegmentSession: Boolean
+        get() = segmentSessionActive
+
+    /** 是否处于「只看某一段」的聚焦态（此时候选只属于这一段） */
     val isSegmentFocused: Boolean
         get() = focusedSegments.isNotEmpty()
 
-    /** 放弃分段选择：不恢复输入（用于用户继续按键/删键时） */
+    /** 只退出聚焦态：会话继续，剩余编码仍由分段快照接管 */
     private fun clearSegmentFocus() {
         focusedSegments = emptyList()
         focusedIndex = -1
-        focusedOriginalInput = null
+    }
+
+    /** 结束整个分段会话（聚焦态、原始输入快照、撤销栈一起丢） */
+    private fun endSegmentSession() {
+        clearSegmentFocus()
+        segmentSessionActive = false
+        segmentSessionInput = null
+        segmentSessionSegments = emptyList()
+        segmentPickStack.clear()
     }
 
     /**
-     * 分段选择：把输入收窄为第 [index] 段，取该段自己的候选。
+     * 分段组句的撤销栈：每确认一步记下「确认前的剩余编码」与「这一步确认的文字」。
+     *
+     * 退格键按它逐字撤回：先撤「已确认的字」，把对应的按键接回编码里重新组句；
+     * 撤到没有已确认的字了，才真正删编码里的字母。否则用户刚选的「键」会连同
+     * 剩余编码一起被删掉（那是上一次实现的错）。
+     */
+    private class SegmentPickEntry(val inputBefore: String, val text: String)
+    private val segmentPickStack = ArrayDeque<SegmentPickEntry>()
+
+    /** 还能不能撤销上一步分段确认 */
+    val canUndoSegmentPick: Boolean
+        get() = segmentSessionActive && segmentPickStack.isNotEmpty()
+
+    /**
+     * 撤销最后一步分段确认：把它的原始按键整串接回引擎，返回被撤销的文字。
+     *
+     * 返回的文字由调用方从「已选」胶囊里去掉；接回编码后候选会自动按整串重算，
+     * 所以再按一次退格才是真正删字母。
+     */
+    fun undoSegmentPick(): String? {
+        if (!segmentSessionActive) return null
+        val entry = segmentPickStack.removeLastOrNull() ?: return null
+        clearSegmentFocus()
+        readingRewriteInput = null
+        Rime.setInput(entry.inputBefore)
+        updateCandidatesOrCommitText()
+        if (segmentPickStack.isEmpty()) endSegmentSession()
+        return entry.text
+    }
+
+    /**
+     * 分段组句：把输入收窄为第 [index] 段，取该段自己的候选。
      *
      * 为什么必须收窄输入而不是筛候选：简拼段（`b`）只覆盖 1 个字节，`b'si` 的候选桶几乎
      * 全是 `bei'si` 这种跨段整词，段内单字（被/吧/把/比/不…）根本没有机会出现 ——
      * 它们只在「该段是输入末尾」时才会被当作预测词产出。收窄成 `b` 之后，
-     * 引擎给出的正是这一段的全部字/词，选完再把剩余段写回去，就得到
-     * 「先选 b 的字、再选 si 的字」的分段输入体验。
+     * 引擎给出的正是这一段的全部字/词，选完再把**剩余编码整串**写回去，
+     * 就得到「先选 b 的字、再选 si 的字」的分段输入体验。
      */
     fun focusSegment(segments: List<String>, index: Int): Boolean {
         if (segments.size < 2 || index !in segments.indices) return false
         if (!segments.all { it.matches(Regex("[a-z]+")) }) return false
-        if (focusedSegments.isEmpty()) focusedOriginalInput = Rime.getInput()
+        if (!segmentSessionActive) {
+            // 会话只在第一次进入分段时开：原始输入用于「放弃分段」还原与拼词学习
+            segmentSessionInput = Rime.getInput()
+            segmentSessionSegments = segments
+            segmentSessionActive = true
+        }
         // 进入分段态后组合串由分段接管，读音试打（以及它的还原快照）到此结束
         readingRewriteInput = null
         focusedSegments = segments
@@ -259,68 +337,134 @@ object RimeEngine {
         return true
     }
 
-    /** 当前聚焦的段下标（-1 = 不在分段态） */
+    /** 当前聚焦的段下标（-1 = 不在聚焦态） */
     val focusedSegmentIndex: Int
         get() = focusedIndex
 
-    /** 分段总数（不在分段态时为 0），配合 [focusSegment] 逐段推进 */
-    val focusedSegmentCount: Int
-        get() = focusedSegments.size
-
     /**
-     * 分段态下的完整分段快照。
+     * 聚焦态下的完整分段快照。
      *
      * 聚焦后组合串只剩当前这一段，`compositionText` 反推不出整串分段；
-     * 候选页收起再打开（UI 的本地快照已随组合丢失）时只能从这里恢复分段列表。
+     * 候选页据此展示「还有哪几段没选」。
      */
     val focusedSegmentsSnapshot: List<String>
         get() = focusedSegments
 
     /**
-     * 分段组句：取当前段第 [candidateIndex] 个候选的文本，并把输入推进到下一段。
+     * 退出「只看这一段」：把这一轮还没消费的分段整串写回引擎（会话继续）。
      *
-     * **只取文本，不提交**：分段的字由调用方攒着，等所有段都选完再一次性上屏
-     * （中间提交会触发主机的 commit 回调、联想，把剩余段的候选冲掉）。
-     * [nextSegment] 传 -1 表示这是最后一段，此时清空组合串收尾。
-     *
-     * @param composedWord 调用方按段序拼好的整串。全部段选完时按它记用户词库
-     *   （见 [learnComposedWord]）；为 null 时退回本段文本。
+     * 与 [restoreSegments] 的区别：这里还原的是**剩余编码**，已经确认的文字不受影响。
      */
-    fun pickSegmentCandidate(
-        candidateIndex: Int,
-        nextSegment: Int,
-        composedWord: String? = null,
-    ): String? {
-        if (focusedSegments.isEmpty()) return null
-        val picked = showCandidates.getOrNull(candidateIndex) ?: return null
-        // 单段选中不是「纠正」，不写用户词库（否则 b'si 的 b → 被 会被当成用户词）；
-        // 整串拼完再记，见 learnComposedWord。
-        clearPendingLearning()
-        if (nextSegment in focusedSegments.indices) {
-            focusedIndex = nextSegment
-            Rime.setInput(focusedSegments[nextSegment])
-        } else {
-            learnComposedWord(composedWord ?: picked.text)
-            clearSegmentFocus()
-            Rime.clearComposition()
-        }
+    fun unfocusSegment(): Boolean {
+        if (focusedSegments.isEmpty()) return false
+        val remainder = focusedSegments.joinToString("")
+        clearSegmentFocus()
+        Rime.setInput(remainder)
         updateCandidatesOrCommitText()
-        return picked.text
+        return true
     }
 
     /**
-     * 分段组句完成：把用户逐段拼出来的整串记进用户词库。
+     * 分段组句：确认第 [candidateIndex] 条候选，并把**剩余编码整串**重新交给引擎分词。
+     *
+     * 消费了多少编码由引擎说了算，不由「段下标」决定：
+     * `jianmso` 的 `mso` 上那条纠错候选「帽」覆盖了全部 3 个字节，选完这次输入就结束了，
+     * 绝不能退化成「消费 m，接着选 s」。所以选词之后从引擎的 preedit 里读出剩余按键
+     * （见 [unconsumedInput]），连同聚焦态下这一段之后还没轮到的段一起写回 `set_input`，
+     * 让引擎重新分词 + 重跑纠错，候选与分段都按最新剩余部分刷新。
+     *
+     * **只取文本，不提交**：已确认的字由调用方攒着，整串消费完再一次性上屏
+     * （中途提交会触发主机的 commit 回调、联想，把剩余编码的候选冲掉）。
+     *
+     * @param composedWord 调用方拼好的「已确认 + 本次这条」。整串结束时按它记用户词库
+     *   （见 [learnComposedWord]）；为 null 时退回本条候选文本。
+     * @return true = 还有剩余编码（会话继续）；false = 整串已消费完；
+     *   null = 没处理（不在会话里，或候选下标越界）
+     */
+    fun pickSegmentCandidate(candidateIndex: Int, composedWord: String? = null): Boolean? {
+        if (!segmentSessionActive) return null
+        val picked = showCandidates.getOrNull(candidateIndex) ?: return null
+        val rimeIndex = rimeIndexes.getOrNull(candidateIndex) ?: -1
+        // 单段选中不是「纠正」，不写用户词库（否则 b'si 的 b → 被 会被当成用户词）；
+        // 整串拼完再记，见 learnComposedWord。
+        clearPendingLearning()
+        // 聚焦态下引擎只持有被聚焦的那一段，它前后还没消费的段都要在这里接回来：
+        // 本次只消费了这一段，别的按键一个都不能丢（用户先点后面那段也允许，
+        // 已确认的文字按确认顺序累积）
+        val restBeforeFocus = if (isSegmentFocused) {
+            focusedSegments.take(focusedIndex).joinToString("")
+        } else {
+            ""
+        }
+        val restAfterFocus = if (isSegmentFocused) {
+            focusedSegments.drop(focusedIndex + 1).joinToString("")
+        } else {
+            ""
+        }
+        // 确认前的完整剩余编码：退格撤销上一步时原样写回去（写回的是确认时组合串的样子，
+        // 与「已选 + 剩余编码」胶囊上看到的完全一致）
+        val inputBefore = (restBeforeFocus + Rime.getInput() + restAfterFocus)
+            .replace("'", "").replace(" ", "")
+        val leftover = if (rimeIndex >= 0) {
+            Rime.selectCandidate(rimeIndex)
+            // 选词可能带回一条 commit（`_auto_commit` 类方案）：这一步的文字由调用方攒着，
+            // 不能让它被当成「整次输入结束」把剩余编码的候选清掉
+            Rime.getRimeCommit()
+            unconsumedInput(picked.text)
+        } else {
+            // 📋 自定义候选（用户词 / 日期）与希腊字母都不经过 Rime 选词：
+            // 等价于把这一步涉及的编码整个消费掉
+            ""
+        }
+        clearSegmentFocus()
+        readingRewriteInput = null
+        val remainder = (restBeforeFocus + leftover + restAfterFocus)
+            .replace("'", "").replace(" ", "")
+        if (remainder.isEmpty()) {
+            learnComposedWord(composedWord ?: picked.text)
+            endSegmentSession()
+            Rime.clearComposition()
+            updateCandidatesOrCommitText()
+            return false
+        }
+        segmentPickStack.addLast(SegmentPickEntry(inputBefore, picked.text))
+        // 剩余编码整串交还引擎：重新分词 + 纠错，候选与分段都按剩余部分更新
+        Rime.setInput(remainder)
+        updateCandidatesOrCommitText()
+        return true
+    }
+
+    /**
+     * 选完一条候选后组合串里还没被消费的原始按键。
+     *
+     * librime 的 preedit = 已选中候选的文字 + 剩余原始输入（`Composition::GetPreedit`），
+     * 所以把已选文字从头部剥掉，剩下的纯编码尾段就是没消费的按键（段间分隔符一并去掉）。
+     * 剥不干净（候选文字被改写、或尾段混进非编码字符）时返回空串：宁可当作整段已消费，
+     * 也绝不能把中文当成编码写回引擎。
+     */
+    private fun unconsumedInput(selectedText: String): String {
+        val preedit = Rime.compositionText
+        if (preedit.isEmpty() || selectedText.isEmpty()) return ""
+        if (!preedit.startsWith(selectedText)) return ""
+        val tail = preedit.substring(selectedText.length)
+        if (tail.isEmpty()) return ""
+        if (tail.any { it !in 'a'..'z' && it !in 'A'..'Z' }) return ""
+        return tail.replace("'", "").replace(" ", "")
+    }
+
+    /**
+     * 分段组句完成：把用户拼出来的整串记进用户词库。
      *
      * 这是用户自己造了一个词（yulejia → 娱乐家）：引擎里没有这条词条（否则它早就作为候选
-     * 出现了），不记下来下次输入同一串还得再拼一遍。码取分段开始时的原始输入，注入时按
+     * 出现了），不记下来下次输入同一串还得再拼一遍。码取会话开始时的原始输入，注入时按
      * 整串编码命中（`UserWordManager.match` 会先把 preedit 里的 `'` 去掉）。
      *
-     * 简拼段（`b'si` 的 `b`）不记：压缩码对不同词复用，记下来只会互相挤占，
-     * 而且拼出来的整串未必是用户想要的那个词。
+     * 简拼段（`b'si` 的 `b`、`jianmso` 里的 `m`）不记：压缩码对不同词复用，
+     * 记下来只会互相挤占，而且拼出来的整串未必是用户想要的那个词。
      */
     private fun learnComposedWord(word: String) {
-        val code = focusedOriginalInput ?: return
-        if (!isFullSpelling(focusedSegments)) return
+        val code = segmentSessionInput ?: return
+        if (!isFullSpelling(segmentSessionSegments)) return
         UserWordManager.learn(code, word, Rime.getCurrentRimeSchema())
     }
 
@@ -329,12 +473,11 @@ object RimeEngine {
         segments.size >= 2 &&
             segments.all { it.length >= 2 || it in SINGLE_LETTER_SYLLABLES }
 
-    /** 退出分段选择，把最初的分段输入写回去 */
+    /** 放弃分段组句，把最初的整串输入写回去 */
     fun restoreSegments(): Boolean {
-        val original = focusedOriginalInput ?: return false
-        focusedSegments = emptyList()
-        focusedIndex = -1
-        focusedOriginalInput = null
+        val original = segmentSessionInput ?: return false
+        endSegmentSession()
+        readingRewriteInput = null
         Rime.setInput(original)
         updateCandidatesOrCommitText()
         return true
@@ -536,7 +679,7 @@ object RimeEngine {
      *   码表里的拼音先转成键码再比。九键一码多义（`MGT` = miu/niu），全部注入。
      *
      * 双拼不注入：组合串是双拼码，不等于拼音全拼，二期再经 DoublePinYinUtils 转换。
-     * 分段选择态也不注入 —— 那时组合串只剩一段，注入会干扰逐段选字。
+     * 分段组句期间也不注入 —— 那时组合串只是剩余编码，注入会干扰逐段选字。
      */
     private fun appendGreekCandidates(
         merged: ArrayList<CandidateListItem>,
@@ -544,7 +687,7 @@ object RimeEngine {
         seen: HashSet<String>,
         compositionText: String,
     ) {
-        if (isSegmentFocused) return
+        if (hasSegmentSession) return
         val letters = greekLettersFor(compositionText)
         if (letters.isEmpty()) return
         for (letter in letters) {
@@ -644,41 +787,54 @@ object RimeEngine {
     /**
      * 候选页读音栏：这个读音能不能**只在当前候选列表里筛出来**。
      *
-     * 读音栏的语义是「看这个读音的字词」，而字词只能来自引擎按该读音的检索；对着已经产出的
-     * 候选做过滤，只有在下面两种情况下才等价：
-     * 1. 这段拼写本来就在用户敲的键里（`xian` 里的 `xi`、`bei` 自己）；
-     * 2. 候选池里已经有一条**正是这个读音**的候选（comment 去掉纠错标记 `?` 后与读音相同）。
+     * 读音栏的语义是「看这个读音的字词」，而字词只能来自引擎按该读音的检索。只有读音的拼写
+     * 本来就在用户敲的键里（`xian` 里的 `xi`、`bei` 自己）时，过滤与重查才等价。
      *
-     * 都不成立时过滤必然筛不出东西 —— 这正是 `be` 的坑：引擎对 `be` 的解释是简拼 `b`+`e`
-     * （贝尔 `bei'er`、保额 `bao'e`）或补全 `be`→`bei`，按键里没有 `bei`/`bao` 这段拼写，
-     * 候选池里也只有跨段整词，没有「正是 bei」的候选 —— 被/背/北、包/报/保 这些**字**
-     * 从头到尾没被产出过，怎么筛都只剩整词。这类读音必须 [applyReadingSyllable] 回引擎重查。
+     * 曾经还有第二个判据「候选池里已经有一条正是这个读音的候选，就不用重查」，它是错的：
+     * 纠错候选的 comment 正是纠错后的读音（`mso` 的「猫」comment 是 `mao?`），于是点 `mao`
+     * 只做了过滤，看到的是**已经产出的那几条**（猫/毛/冒…），该读音的完整候选（帽、贸、貌…）
+     * 根本不在列表里。过滤只能看到已经存在的候选，看不到引擎还没产出的候选。
      */
     fun canFilterReading(syllable: String): Boolean {
         if (syllable.isEmpty()) return false
         val keys = Rime.getInput().replace("'", "").replace(" ", "")
-        if (keys.contains(syllable)) return true
-        return showCandidates.any { it.comment.trimEnd('?') == syllable }
+        return keys.contains(syllable)
     }
 
     /**
-     * 候选页读音栏：把组合串首段换成 [syllable] 回引擎重新检索（等价于「按这个音重打一遍」），
+     * 候选页读音栏：把读音写回引擎重新检索（等价于「按这个音重打一遍」），
      * 并记住改写前的按键，供 [clearReadingSyllable] 还原。
      *
      * 为什么必须回引擎而不是过滤：`be` 点上 `bei` 要看的是 被/背/北 这些**字**，而引擎在
      * `be` 这个输入下只产出了跨段整词（贝尔/倍儿…），字压根不在候选列表里（见
      * [canFilterReading]）。过滤只能看到「已经存在的候选」，改输入才能让引擎重新组句。
      *
-     * 与 [replaceFirstSyllable] 的差别只有两点：记住原始输入（可还原）、只对全键拼音放行。
-     * 九键的组合串是大写键码、双拼是双拼码，把读音写回去等于改错键，一律拒绝 ——
-     * 调用方（候选面板）拿到 false 时退回原来的纯过滤行为。
+     * 改哪一段按「能确定的坐标」决定，确定不了就拒绝（调用方退回纯过滤）：
+     * - 读音的字母数与组合串（分段组句时是剩余编码）**完全相同**：整串就是这一串打错了
+     *   （`mso` → `mao`），整串换成读音重查；
+     * - 否则只替换组合串首段（`be` → `bei` 这类简拼/补全读音）。
+     * 纠错只覆盖长输入中间一小段时两者都不成立 —— 那时改写会让按键错位。
+     *
+     * 九键的组合串是大写键码、双拼是双拼码，把读音写回去等于改错键，一律拒绝。
+     * 分段组句的聚焦态也不改写：那时组合串只剩被聚焦的那一段，位置对不上剩余编码。
      */
     fun applyReadingSyllable(syllable: String): Boolean {
-        if (isSegmentFocused) return false
         if (Rime.getCurrentRimeSchema() != SchemaIds.SCHEMA_ZH_QWERTY) return false
         if (!syllable.matches(Regex("[a-z]+"))) return false
-        val original = readingRewriteInput ?: Rime.getInput()
-        if (!rewriteFirstSyllable(syllable)) return false
+        if (isSegmentFocused) return false
+        val input = Rime.getInput().replace("'", "").replace(" ", "")
+        if (input.isEmpty() || syllable == input) return false
+        // 分段组句里组合串是剩余编码，改正只有一个成立条件：整串就是这一串打错
+        // （字母数相同）。字母数不同时只换首段会把其余按键的位置搞错，宁可退回过滤。
+        if (hasSegmentSession && syllable.length != input.length) return false
+        val original = readingRewriteInput ?: input
+        val ok = if (syllable.length == input.length) {
+            // 整串打错：整串换成读音，等于按正确拼写重打一遍剩余部分
+            Rime.setInput(syllable)
+        } else {
+            rewriteFirstSyllable(syllable)
+        }
+        if (!ok) return false
         readingRewriteInput = original
         updateCandidatesOrCommitText()
         return true
@@ -784,9 +940,7 @@ object RimeEngine {
         associateKey = ""
         pendingSelects.clear()
         keyRecordStack.clear()
-        focusedOriginalInput = null
-        focusedSegments = emptyList()
-        focusedIndex = -1
+        endSegmentSession()
         readingRewriteInput = null
         Rime.clearComposition()
         if(charCase == KeyEvent.META_SHIFT_ON) charCase = MASK_CASE_LOWER
@@ -871,6 +1025,8 @@ object RimeEngine {
             keyRecordStack.clear()
             // 上屏 = 这次输入结束：读音试打的还原快照没有意义了（否则下次输入会被写回旧串）
             readingRewriteInput = null
+            // 整串已上屏，分段组句会话随之结束（已确认的文字由调用方负责上屏）
+            endSegmentSession()
             preCommitText = rimeCommit.commitText
             // 上屏与候选保持一致：中文形态直接用词库原文（词库存 `GPU` 就上屏 `GPU`），
             // 只有英文形态才按 Shift / CapsLock 改写。

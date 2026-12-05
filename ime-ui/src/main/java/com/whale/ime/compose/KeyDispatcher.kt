@@ -234,11 +234,16 @@ class KeyDispatcher(private val controller: ImeController) : IResponseKeyEvent {
         val label = keyChar.toChar().toString()
         return when {
             keyCode == KeyEvent.KEYCODE_DEL -> {
-                if ((DictDecoder.isCandidatesEmpty && !DictDecoder.isComposing) || DictDecoder.isAssociate) {
-                    sendKeyEvent(keyCode)
-                } else {
-                    if (!InputDispatcher.isFinish) InputDispatcher.deleteAction() else InputDispatcher.reset()
-                    updateCandidate()
+                when {
+                    // 分段组句：先撤回「已确认的字」，撤空了才真正删编码里的字母
+                    undoLastSegmentPick() -> Unit
+                    (DictDecoder.isCandidatesEmpty && !DictDecoder.isComposing) || DictDecoder.isAssociate -> {
+                        sendKeyEvent(keyCode)
+                    }
+                    else -> {
+                        if (!InputDispatcher.isFinish) InputDispatcher.deleteAction() else InputDispatcher.reset()
+                        updateCandidate()
+                    }
                 }
                 true
             }
@@ -436,6 +441,9 @@ class KeyDispatcher(private val controller: ImeController) : IResponseKeyEvent {
         return when {
             keyCode == KeyEvent.KEYCODE_DEL -> {
                 when {
+                    // 分段组句：先撤回「已确认的字」（把它的按键接回编码、候选重算），
+                    // 撤空了才真正删编码里的字母 —— 已确认的字不能凭空消失
+                    undoLastSegmentPick() -> Unit
                     // 本次按下开始时还有拼音：整段按住期间只清编码，
                     // 编码删空就停手，已上屏内容要抬手重新按下才处理。
                     deleteKeepsCommittedText -> if (hasPinyinComposition()) {
@@ -500,7 +508,7 @@ class KeyDispatcher(private val controller: ImeController) : IResponseKeyEvent {
      * 也不是未上屏输入，都不该挡住对已上屏内容的处理。
      */
     private fun hasPinyinComposition(): Boolean =
-        pickedSegmentTexts.isNotEmpty() || RimeEngine.compositionText.isNotEmpty()
+        segmentPickedText.isNotEmpty() || RimeEngine.compositionText.isNotEmpty()
 
     /**
      * 本次「按下删除键」开始时是否还有拼音编码。
@@ -509,6 +517,23 @@ class KeyDispatcher(private val controller: ImeController) : IResponseKeyEvent {
      * 把已上屏的文字一路删下去；抬手后重新按下（此时已无编码）才删上屏内容。
      */
     private var deleteKeepsCommittedText = false
+
+    /**
+     * 分段组句里退格优先撤回「已确认的字」：这一步的按键整串接回编码、候选按整串重算，
+     * 它自己从「已选」胶囊里去掉。
+     *
+     * 不这么做的话，退格删的是**剩余编码**的最后一个字母，而已经确认的字（「键」）
+     * 会随会话一起被丢弃 —— 用户看到的就是「键被删掉了，编码却只少了 o」。
+     *
+     * @return true = 这次退格已经被分段组句消费掉，不要去删编码里的字母
+     */
+    private fun undoLastSegmentPick(): Boolean {
+        val undone = InputDispatcher.undoSegmentPick() ?: return false
+        segmentPickedText = segmentPickedText.removeSuffix(undone)
+        DictDecoder.pickedSegmentText = segmentPickedText
+        updateCandidate()
+        return true
+    }
 
     /** 软键盘按键按下回调（[KeyGrid] 的 onKeyFeedback 里调用），登记删除键的本次按压语义 */
     fun onKeyPressed(keyCode: Int) {
@@ -522,11 +547,10 @@ class KeyDispatcher(private val controller: ImeController) : IResponseKeyEvent {
 
     fun chooseAndUpdate(candId: Int = controller.activeCandidateId()) {
         // 分段组句还没结束（用户可能已经把全屏候选页收起来了）：候选栏/候选页上的这一下
-        // 就是「确认当前段」，已确认的字必须跟着一起上屏。否则只提交这一条候选，
+        // 就是「确认当前这一步」，已确认的字必须跟着一起上屏。否则只提交这一条候选，
         // 「我看」既没上屏、也留不成组合串，只能在候选栏上挂一个点不掉的胶囊。
-        if (RimeEngine.isSegmentFocused) {
-            val total = segmentTotal.takeIf { it > 0 } ?: RimeEngine.focusedSegmentCount
-            pickSegmentCandidate(candId, RimeEngine.focusedSegmentIndex, total)
+        if (RimeEngine.hasSegmentSession) {
+            pickSegmentCandidate(candId)
             return
         }
         val candidate = DictDecoder.getCandidate(candId)
@@ -602,9 +626,9 @@ class KeyDispatcher(private val controller: ImeController) : IResponseKeyEvent {
     }
 
     fun updateCandidate() {
-        // 引擎侧的分段态已经结束（继续按键 / 删键后引擎退出分段）：本地攒的字和
-        // 「已选 + 当前段」的胶囊也必须一起丢掉，否则它会一直挂在候选栏上。
-        if (pickedSegmentTexts.isNotEmpty() && !RimeEngine.isSegmentFocused) clearSegmentGroup()
+        // 引擎侧的分段会话已经结束（继续按键 / 删键后引擎退出分段）：本地攒的字和
+        // 「已选 + 剩余编码」的胶囊也必须一起丢掉，否则它会一直挂在候选栏上。
+        if (segmentPickedText.isNotEmpty() && !RimeEngine.hasSegmentSession) clearSegmentGroup()
         DictDecoder.updateDecodingCandidate()
 
         if (!DictDecoder.isCandidatesEmpty || DictDecoder.isComposing) {
@@ -637,65 +661,56 @@ class KeyDispatcher(private val controller: ImeController) : IResponseKeyEvent {
         if (RimeEngine.clearReadingSyllable()) updateCandidate()
     }
 
-    /** 分段组句状态：段下标 → 已确认的字；[segmentTotal] 是本次分段的总段数 */
-    private val pickedSegmentTexts = LinkedHashMap<Int, String>()
-    private var segmentTotal = 0
+    /**
+     * 分段组句里已经确认的文字（按确认顺序累积）。
+     *
+     * 只按顺序攒字，不记「段下标」：一条纠错候选可能覆盖好几个段（`mso` 的「帽」覆盖
+     * 全部 3 个字母），消费了多少编码由引擎判定，见 [RimeEngine.pickSegmentCandidate]。
+     */
+    private var segmentPickedText = ""
+
+    /** 已确认的文字，用于在候选栏/面板里回显"已选了什么"（拼在剩余编码前面） */
+    val pickedSegmentText: String
+        get() = segmentPickedText
 
     /**
      * 候选页读音栏：分段选择。
      *
      * 点某一段 = 只看这一段的字/词（`b'si` 里的 `b` → 被/吧/把/比/不…）。
-     * 选中的字先攒着不上屏，所有段选完再一次性拼接上屏。
+     * 选中的字先攒着不上屏，剩余编码全部消费完再一次性拼接上屏。
      */
     fun focusSegment(segments: List<String>, index: Int) {
-        if (pickedSegmentTexts.isEmpty()) segmentTotal = segments.size
         if (RimeEngine.focusSegment(segments, index)) updateCandidate()
     }
 
-    /** 已确认的段（UI 用来把「已消费」的段置灰/隐藏） */
-    val pickedSegmentIndexes: Set<Int>
-        get() = pickedSegmentTexts.keys
-
-    /** 已确认的字按段序拼起来，用于在候选栏/面板里回显"已选了什么" */
-    val pickedSegmentText: String
-        get() = (0 until segmentTotal).joinToString("") { pickedSegmentTexts[it] ?: "" }
+    /** 退出「只看这一段」：回到剩余编码整串（已确认的文字保留） */
+    fun unfocusSegment() {
+        if (RimeEngine.unfocusSegment()) updateCandidate()
+    }
 
     /**
-     * 分段组句：确认当前段选中的字，切到下一个未选的段；全部选完后拼接上屏并回键盘。
+     * 分段组句：确认当前这一步的候选。
      *
-     * 段下标与总段数都由调用方传入（不在引擎里反推）：分段态下组合串只剩当前这一段，
-     * 从 preedit 反推会得到错误的分段数，上一版就是这么把「布丝」拼成空串的。
+     * 消费多少编码交给引擎判定：它选完从组合串里读出剩余按键，整串重新分词（含纠错），
+     * 所以「选了 jian 之后 mso 还能纠成 mao」这种跨段纠错才有机会出现。
      *
-     * @return 下一个要选的段下标，-1 表示已全部选完（此时已上屏）
+     * @return 1 表示剩余编码还没选完（继续留在候选页），-1 表示已整串上屏
      */
-    fun pickSegmentCandidate(
-        candId: Int,
-        segmentIndex: Int,
-        total: Int,
-    ): Int {
-        val text = DictDecoder.getCandidate(candId)?.text ?: return segmentIndex
-        // 同一轮分段里各入口给的总段数都相同，取大值兜底：候选页收起后从候选栏点选时，
-        // 本地可能还一条已确认段都没有。
-        if (total > 0) segmentTotal = maxOf(segmentTotal, total)
-        pickedSegmentTexts[segmentIndex] = text
-        // 整串在这里就地按段序拼「已确认的段 + 本次这条」：不能靠调用方传进来，
-        // 候选页收起之后它那份分段状态就没了，而这份 map 一直在。
-        // 同时先存进局部变量——下面的 updateCandidate()/resetToIdleState() 会清 map。
-        val joinedText = (0 until segmentTotal)
-            .joinToString("") { pickedSegmentTexts[it] ?: "" }
-        DictDecoder.pickedSegmentText = joinedText
-        val next = (0 until segmentTotal).firstOrNull { it !in pickedSegmentTexts }
+    fun pickSegmentCandidate(candId: Int): Int {
+        val picked = DictDecoder.getCandidate(candId)?.text ?: return 1
         // 整串交给引擎：最后一段选完时它要按「原始编码 → 整串」记进用户词库
-        RimeEngine.pickSegmentCandidate(candId, next ?: -1, joinedText)
-        updateCandidate()
-        if (next != null) {
+        val joinedText = segmentPickedText + picked
+        val continued = RimeEngine.pickSegmentCandidate(candId, joinedText) ?: return 1
+        if (continued) {
+            segmentPickedText = joinedText
+            DictDecoder.pickedSegmentText = joinedText
+            updateCandidate()
             controller.resetActiveCandidate()
-            return next
+            return 1
         }
-        // 所有段都选完：用拼好的整串上屏，不做逐段提交
-        // （中途的 commit 会触发联想、把后面几段的候选冲掉）。
-        pickedSegmentTexts.clear()
-        segmentTotal = 0
+        // 剩余编码已消费完：用拼好的整串上屏，不做逐段提交
+        // （中途的 commit 会触发联想、把剩余编码的候选冲掉）。
+        clearSegmentGroup()
         commitDecInfoText(joinedText)
         KeyboardManager.instance.switchKeyboard()
         resetToIdleState()
@@ -705,12 +720,11 @@ class KeyDispatcher(private val controller: ImeController) : IResponseKeyEvent {
 
     /** 清空分段组句状态（取消输入 / 切键盘时调用） */
     private fun clearSegmentGroup() {
-        pickedSegmentTexts.clear()
-        segmentTotal = 0
+        segmentPickedText = ""
         DictDecoder.pickedSegmentText = ""
     }
 
-    /** 退出分段选择，恢复原始分段输入 */
+    /** 放弃分段组句，恢复用户敲的整串输入 */
     fun restoreSegments() {
         clearSegmentGroup()
         RimeEngine.restoreSegments()

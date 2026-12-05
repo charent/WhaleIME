@@ -57,6 +57,13 @@ object InputDispatcher {
         RimeEngine.onDeleteKey()
     }
 
+    /**
+     * 分段组句：撤销上一步确认（把这一步的按键整串接回编码，候选随之重算）。
+     *
+     * @return 被撤销的文字（调用方从「已选」胶囊里去掉）；null = 没有可撤销的步
+     */
+    fun undoSegmentPick(): String? = RimeEngine.undoSegmentPick()
+
     // 重置输入状态
     fun reset() {
         // 顺序不能反：showComposition 是引擎组合串的加工产物，先发快照会把上一次的拼音写进 UI，

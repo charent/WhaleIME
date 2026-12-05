@@ -55,13 +55,20 @@ import com.whale.ime.preference.InputFeedbacks
  *
  * 用 `LazyVerticalGrid` 排布，点选直接上屏。
  *
- * 左侧栏（读音导航）：
- * - 顶栏是**完整输入分词**（`b'si`，纠错段带 `?`），点它清空读音筛选、回到全部候选
- *   （当前候选若是把读音写回引擎换来的，一并把用户的按键还回去）；
- * - 下面是候选实际命中的首读音（原始 + 纠错读音，纠错读音带 `?`），点一下只看该读音
+ * 左侧栏（分词与读音导航）：
+ * - 顶栏是**剩余输入的整串分词**（`b'si`），点它放弃分段组句、把用户敲的键整串还回去
+ *   （当前候选若是把读音写回引擎换来的，一并还原）；
+ * - 顶栏下面是分段（`b'si` → b / si）：点一段 = 只看这一段的字词（引擎收窄为这一段，
+ *   见 [RimeEngine.focusSegment]），再点一次回到剩余编码；
+ * - 再下面是候选实际命中的首读音（原始 + 纠错读音，纠错读音带 `?`），点一下只看该读音
  *   的候选（词 + 字），再点一下取消；
  * - 长按读音 = 无条件把它当成首音节写回引擎重新组句，用于「我确实想打 bei'si」这类纠正；
  * - 底部「单字」只保留单字候选，与上面的读音筛选叠加。
+ *
+ * **分段候选按「引擎消费了多少编码」推进**：确认一条候选后，剩下没被消费的按键会整串
+ * 重新交回引擎分词（含纠错），分段与候选都按剩余部分刷新。所以 `jianmso` 先选 `jian`
+ * 的「键」之后，`mso` 会重新跑一遍纠错给出 `mao?`，「帽」一次就消费掉全部 3 个字母，
+ * 不会再被拆成 m / s / o 三段逐个选。
  *
  * **点读音什么时候要改输入**（[RimeEngine.applyReadingSyllable]）：读音的拼写不在用户
  * 敲的键里、候选池里也没有「正是这个读音」的候选时（`be` 下的 `bei` / `bao` —— 它们是
@@ -87,18 +94,18 @@ fun CandidatesPanel(controller: ImeController) {
     var charOnly by remember { mutableStateOf(false) }
     // null = 不筛选（显示全部候选）
     var selectedSyllable by remember { mutableStateOf<String?>(null) }
-    // null = 未进入分段选择；否则是被聚焦的段下标（见 KeyDispatcher.focusSegment）
-    var focusedSegment by remember { mutableStateOf<Int?>(null) }
-    // 进入分段选择时把分段快照下来：聚焦后组合串只剩一段，不能再从 preedit 里切
-    var segmentSnapshot by remember { mutableStateOf<List<String>>(emptyList()) }
-    // 已确认（消费掉）的段，用于置灰且禁止再点
-    var pickedSegments by remember { mutableStateOf<Set<Int>>(emptySet()) }
     val gridState = rememberLazyGridState()
 
     val composition = RimeEngine.compositionText
     val segments = remember(composition) {
         composition.split("'").filter { it.isNotBlank() }
     }
+    // 分段组句的分段列表：
+    // - 未聚焦：就是剩余编码自己的分词（引擎每次都按剩余编码整串重新分词）；
+    // - 聚焦某一段：引擎只持有那一段，整串分词要从引擎的分段快照里取。
+    // 已确认（消费掉）的段不会出现在这里 —— 它们已经进了候选栏的「已选」胶囊。
+    val focusedIndex = if (RimeEngine.isSegmentFocused) RimeEngine.focusedSegmentIndex else -1
+    val displaySegments = if (focusedIndex >= 0) RimeEngine.focusedSegmentsSnapshot else segments
     val readings = remember(candidateState.candidates, composition) {
         deriveReadings(candidateState.candidates, composition)
     }
@@ -110,19 +117,10 @@ fun CandidatesPanel(controller: ImeController) {
         }
     }
     // 联想词只属于候选栏：输入真的结束（组合串为空）之后才收回面板。
-    // 分段选择中间那一步上屏后还剩组合串（si），此时必须留在面板继续选。
+    // 分段组句中间那一步确认后还剩剩余编码（si），此时必须留在面板继续选。
     LaunchedEffect(candidateState.isAssociate) {
         if (candidateState.isAssociate && RimeEngine.compositionText.isEmpty()) {
             controller.switchToInputKeyboard()
-        }
-    }
-
-    // 引擎侧的分段态消失（用户继续按键、或已上屏）时，UI 同步退出。
-    // 注意只能看引擎状态：聚焦后组合串本来就只剩这一段，
-    // 用 `segments.size < 2` 判断会把刚生效的聚焦立刻清掉。
-    LaunchedEffect(composition) {
-        if (focusedSegment != null && !RimeEngine.isSegmentFocused) {
-            focusedSegment = null
         }
     }
 
@@ -145,27 +143,26 @@ fun CandidatesPanel(controller: ImeController) {
     }
 
     Row(modifier = Modifier.fillMaxSize()) {
-        if (segments.size >= 2 || readings.isNotEmpty()) {
+        if (displaySegments.size >= 2 || readings.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .width(56.dp)
                     .fillMaxHeight()
                     .padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
             ) {
-                // 顶栏：完整输入分词（b'si），点它退出分段选择、回到全部候选
+                // 顶栏：整串输入（b'si），点它放弃分段组句、回到全部候选
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 32.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(
-                            if (selectedSyllable == null && focusedSegment == null) accentColor
+                            if (selectedSyllable == null && focusedIndex < 0) accentColor
                             else Color.Transparent
                         )
                         .clickable {
                             selectedSyllable = null
-                            if (focusedSegment != null) {
-                                focusedSegment = null
+                            if (RimeEngine.hasSegmentSession) {
                                 controller.dispatcher.restoreSegments()
                             }
                             // 顶栏显示的是被读音改写过的组合串：点一下还原成用户敲的键
@@ -191,39 +188,25 @@ fun CandidatesPanel(controller: ImeController) {
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     // 分段：`b'si` → b / si，点一段只看这一段的字词（见 focusSegment）。
-                    // 已确认（消费掉）的段置灰且不可点 —— 那段已经定了。
-                    val displaySegments = when {
-                        segmentSnapshot.isNotEmpty() -> segmentSnapshot
-                        // 面板收起后再打开：本地快照已随组合丢失，从引擎的分段态恢复
-                        RimeEngine.isSegmentFocused -> RimeEngine.focusedSegmentsSnapshot
-                        else -> segments
-                    }
+                    // 消费掉的段不会再出现在这里：它们已经进了候选栏的「已选」胶囊，
+                    // 剩下的分段由引擎按剩余编码重新分词给出。
                     if (displaySegments.size >= 2) {
                         displaySegments.forEachIndexed { index, segment ->
-                            val focused = focusedSegment == index
-                            val picked = index in pickedSegments
+                            val focused = focusedIndex == index
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 32.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (focused) accentColor else Color.Transparent)
-                                    .clickable(enabled = !picked) {
-                                        if (picked) return@clickable
+                                    .clickable {
                                         InputFeedbacks.tryPlayKeyDown()
                                         InputFeedbacks.tryVibrate()
                                         selectedSyllable = null
                                         if (focused) {
-                                            focusedSegment = null
-                                            segmentSnapshot = emptyList()
-                                            pickedSegments = emptySet()
-                                            controller.dispatcher.restoreSegments()
+                                            // 再点一次 = 退出「只看这一段」，回到剩余编码
+                                            controller.dispatcher.unfocusSegment()
                                         } else {
-                                            if (segmentSnapshot.isEmpty()) {
-                                                segmentSnapshot = segments
-                                                pickedSegments = emptySet()
-                                            }
-                                            focusedSegment = index
                                             controller.dispatcher.focusSegment(
                                                 displaySegments,
                                                 index
@@ -235,11 +218,7 @@ fun CandidatesPanel(controller: ImeController) {
                             ) {
                                 ImeAutoSizeText(
                                     text = segment,
-                                    color = when {
-                                        picked -> textColor.copy(alpha = 0.35f)
-                                        focused -> textColor
-                                        else -> textColor
-                                    },
+                                    color = textColor,
                                     fontWeight = FontWeight.Medium,
                                     baseFontSize = 14.sp,
                                     modifier = Modifier.heightIn(min = 24.dp),
@@ -277,9 +256,10 @@ fun CandidatesPanel(controller: ImeController) {
                                                             .clearReadingSyllable()
                                                     }
                                                 }
-                                                // 读音的拼写不在用户敲的键里（简拼/补全解释出的读音）、
-                                                // 候选池里也没有这个读音本身：过滤只能筛出跨段整词，
-                                                // 必须写回引擎重查，才看得到这个读音自己的字
+                                                // 读音的拼写不在用户敲的键里（纠错 / 简拼 / 补全解释出的
+                                                // 读音）：过滤只能在已经产出的候选里挑，拿不到该读音的
+                                                // 完整候选（`mso` 点 `mao` 时连「帽」都没有），必须写回
+                                                // 引擎重查。改写不了（坐标不确定）时返回 false，退回过滤
                                                 !RimeEngine.canFilterReading(reading.syllable) &&
                                                     controller.dispatcher.applyReadingSyllable(
                                                         reading.syllable
@@ -290,7 +270,8 @@ fun CandidatesPanel(controller: ImeController) {
                                             }
                                         },
                                         onLongClick = {
-                                            // 长按：无条件认下这个读音，写回引擎重新组句
+                                            // 长按：直接认下这个读音，能改写就改写（`canFilterReading`
+                                            // 为真时也照样重查），改写不了时什么也不做
                                             InputFeedbacks.tryPlayKeyDown()
                                             InputFeedbacks.tryVibrate()
                                             if (controller.dispatcher.applyReadingSyllable(
@@ -396,30 +377,10 @@ fun CandidatesPanel(controller: ImeController) {
                                 .clickable {
                                     InputFeedbacks.tryPlayKeyDown()
                                     InputFeedbacks.tryVibrate()
-                                    if (focusedSegment != null) {
-                                        // 分段组句：这一段的字先攒着，切到下一段；全部选完才上屏
-                                        // （已选的字和整串拼接都在 dispatcher 里，面板收起也不会丢）
-                                        val current = focusedSegment!!
-                                        // 面板收起过：本地快照跟着组合一起丢了，从引擎补回来
-                                        if (segmentSnapshot.isEmpty() && RimeEngine.isSegmentFocused) {
-                                            segmentSnapshot = RimeEngine.focusedSegmentsSnapshot
-                                        }
-                                        pickedSegments = pickedSegments + current
-                                        val next = controller.dispatcher.pickSegmentCandidate(
-                                            index,
-                                            current,
-                                            segmentSnapshot.size,
-                                        )
-                                        if (next >= 0) {
-                                            focusedSegment = next
-                                        } else {
-                                            focusedSegment = null
-                                            segmentSnapshot = emptyList()
-                                            pickedSegments = emptySet()
-                                        }
-                                    } else {
-                                        controller.dispatcher.chooseAndUpdate(index)
-                                    }
+                                    // 分段组句的「确认这一步」也走这里：选词由引擎判定消费了
+                                    // 多少剩余编码（一条纠错候选可以一次覆盖好几个段），
+                                    // 已确认的文字和整串拼接都在 dispatcher 里，面板收起也不会丢
+                                    controller.dispatcher.chooseAndUpdate(index)
                                 }
                                 .padding(horizontal = 3.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
@@ -464,7 +425,12 @@ private data class Reading(val syllable: String, val correction: Boolean)
  *
  * 只有**完整音节**才进列表：`b` 这种简拼段不算读音（它对应用户还没打完的意图，
  * 点它只会得到几条零碎单字），由顶栏的完整分词负责「不筛选」。
- * 同一个读音既可能来自精确命中，也可能来自纠错：只要有一条带 `?`，就按纠错呈现。
+ *
+ * 同一个读音既可能来自精确命中，也可能来自纠错/简拼解释（`mso` 下「猫」的 comment 是
+ * `mao?`，「貌似」的是 `mao'si` —— 不带 `?`）。只要**有一条**带 `?` 就按纠错呈现：
+ * 这个读音要成立得改动用户敲的键，点它时应该回引擎重查而不是只做过滤。
+ * 曾经这里是 `&&`（一条精确命中就抹掉标记），于是 `mao` 显示不出问号，
+ * 点它只筛出「已经产出的那几条」候选。
  */
 private fun deriveReadings(
     candidates: List<com.whale.ime.rime.CandidateListItem>,
@@ -479,7 +445,7 @@ private fun deriveReadings(
         if (!first.matches(Regex("[a-z]+"))) continue
         if (first.length < 2) continue  // 简拼段不当作读音
         val previous = result[first]
-        result[first] = (previous ?: true) && correction
+        result[first] = (previous ?: false) || correction
     }
     return result.map { Reading(it.key, it.value) }
 }
