@@ -269,11 +269,13 @@ object T9PinYinUtils {
         val pinyin = ArrayList<String>(5)
         for (length in t9NumString.length downTo 1) {
             val prefix = t9NumString.substring(0, length)
+            // 直接展开音节列表：原先的 join(",") + split(",") 在无命中时得到 [""]，
+            // 调用方（候选读音栏 / getPrefixs）会把空串当成一个真候选。
             pinyinMap[prefix]?.let { value ->
-                pinyin.add(value)
+                pinyin.addAll(value.split(','))
             }
         }
-        return pinyin.joinToString(",") { it }.split(",").toTypedArray()
+        return pinyin.toTypedArray()
     }
 
 

@@ -40,6 +40,16 @@ ext {
     // 避免每处各跑一次 `git rev-parse`。闭包按需要值时才执行。
     whaleGitHead = { -> "git rev-parse HEAD".execute().text.trim() }
     whaleBuildTime = { -> "git log -1 --pretty=%ai".execute().text.trim() }
+
+    // ---- 单元测试基线 ----
+    // 与 compileSdk 同理：只在这里定义一次，模块里只引用变量。
+    // Robolectric 固定 4.15.1（支持到 API 35），测试统一 @Config(sdk = [34])，
+    // 不去追 compileSdk 36 —— 它的 android-all jar 与 SDK 36 尚未对齐。
+    whaleJunitVersion = '4.13.2'
+    whaleKotlinTestVersion = '2.1.20'
+    whaleTruthVersion = '1.4.4'
+    whaleRobolectricVersion = '4.15.1'
+    whaleAndroidxTestVersion = '1.6.1'
 }
 
 tasks.register('clean', Delete) {

@@ -152,7 +152,9 @@ object StringUtils {
      * 排除数字、大小写字母
      */
     fun isDBCSymbol(src: String?): Boolean {
-        if (src == null || src.length > 1) {
+        // 必须是「恰好一个字符」：原实现只挡了长度 > 1，空串会在 src[0] 抛
+        // StringIndexOutOfBoundsException（候选/符号来源可能给出空串）。
+        if (src == null || src.length != 1) {
             return false
         }
         val c = src[0]

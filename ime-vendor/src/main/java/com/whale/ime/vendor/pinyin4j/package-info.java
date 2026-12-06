@@ -7,6 +7,8 @@
  * 本地改动（升级前必读，直接覆盖会全部丢失）：
  * - ResourceHelper 不再读 classpath 资源，改由 AssetManager 注入（PinyinHelper.init），
  *   表文件位于 ime-native 的 assets/pinyindb/{unicode_to_hanyu_pinyin,multi_pinyin}.txt；
+ * - ResourceHelper.initFromClasspath()：无 AssetManager 时从 classpath 读表，仅供 JVM
+ *   单元测试（未见明显上游对应实现）；
  * - PinyinHelper 重写：只保留 getPinYinHeadChar / toHanYuPinyin / toHanYuPinyinMulti 三个入口，
  *   删除拼音→汉字方向的 API；
  * - multipinyin/Trie：多音字联想用的前缀树，非上游 pinyin4j 原文件。

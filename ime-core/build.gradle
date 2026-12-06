@@ -39,6 +39,16 @@ android {
             jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(whaleJvmTarget)
         }
     }
+
+    testOptions {
+        unitTests {
+            // Robolectric 需要读到合并后的 res/assets（偏好、Room、主题都依赖资源 id）
+            includeAndroidResources = true
+            // 纯 JVM 用例里 android.* 是 mockable jar 的 stub：返回 0/null 而不是抛异常，
+            // 这样 SystemClock / Log 之类的调用不会把与它们无关的测试拖挂。
+            returnDefaultValues = true
+        }
+    }
 }
 
 dependencies {
@@ -64,4 +74,12 @@ dependencies {
 
     // Room / KSP 必须在本模块显式声明（KSP 不传递）
     ksp "androidx.room:room-compiler:2.6.1"
+
+    // ---- 单元测试 ----
+    testImplementation "junit:junit:${whaleJunitVersion}"
+    testImplementation "org.jetbrains.kotlin:kotlin-test-junit:${whaleKotlinTestVersion}"
+    testImplementation "com.google.truth:truth:${whaleTruthVersion}"
+    // 偏好 / Room / 备份这几块必须有真实 Android 运行时：SharedPreferences、SQLite、资源 id
+    testImplementation "org.robolectric:robolectric:${whaleRobolectricVersion}"
+    testImplementation "androidx.test:core-ktx:${whaleAndroidxTestVersion}"
 }

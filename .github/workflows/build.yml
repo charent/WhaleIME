@@ -60,6 +60,11 @@ jobs:
         shell: pwsh
         run: ./scripts/check-local-paths.ps1
 
+      # 只在发布前跑：纯 JVM 用例几十秒，Robolectric 首次下载 android-all 要更久，
+      # 不值得挂在每次 push 上（本地用 scripts/run-tests.ps1 随改随跑）。
+      - name: Run unit tests
+        run: ./gradlew :ime-vendor:testDebugUnitTest :ime-core:testDebugUnitTest :ime-ui:testDebugUnitTest --console=plain
+
       # 只出 release 包：debug 包签名随机、体积更大，不属于发布产物。
       - name: Build Release APK
         run: ./gradlew assembleRelease

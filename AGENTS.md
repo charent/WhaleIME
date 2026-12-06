@@ -10,7 +10,9 @@
 - 5 个 Gradle 模块：`app` / `ime-ui` / `ime-core` / `ime-vendor` / `ime-native`。克隆即可构建，无 git 子模块。
 - `libwhaleime.so` 不是黑盒：源码在 `ime-native/native`（librime + JNI 桥 + 自研插件），可用
   `scripts/build-engine.ps1` 完整重建。
-- 没有单元/仪器测试（`src/test`、`src/androidTest` 均不存在）。验证方式只有一个：构建后装到真机或模拟器实际操作。
+- 单元测试在 `ime-vendor` / `ime-core` / `ime-ui` 的 `src/test`（JUnit4 + Truth + Robolectric），
+  `./gradlew testDebugUnitTest` 或 `pwsh -File scripts/run-tests.ps1`。没有仪器测试（`src/androidTest` 不存在）。
+- 引擎（librime/JNI）、Compose 渲染、`ImeService` 输入会话仍只能装到真机或模拟器实际操作验证。
 
 ## 构建与运行
 
@@ -28,6 +30,7 @@ pwsh -File scripts/build-release.ps1 -Clean -Install           # 打包校验一
 pwsh -File scripts/build-engine.ps1 -SkipDeps      # 只重编 JNI 层，约 20 秒/ABI
 pwsh -File scripts/precompile-dict.ps1             # 在模拟器上预编译 Rime 词库 bin
 pwsh -File scripts/verify-emoji.ps1               # 校验表情/颜文字数据与随包字体的字形覆盖
+pwsh -File scripts/run-tests.ps1                   # 单元测试（-Module core -Filter "..." 可只跑一块）
 ```
 
 要点：

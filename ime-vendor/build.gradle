@@ -33,8 +33,31 @@ android {
             jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(whaleJvmTarget)
         }
     }
+
+    testOptions {
+        unitTests {
+            // 断言里用到 android.content.res.AssetManager 的引用（仅编译期），
+            // 未覆盖的 framework 方法返回默认值而不是抛 "Stub!"。
+            returnDefaultValues = true
+        }
+    }
+
+    sourceSets {
+        // pinyin4j 的测试要加载真实拼音表（约 570KB）。不复制一份随仓库增长，
+        // 直接把载荷模块的 assets 目录挂进 test classpath，路径与运行时一致
+        //（`pinyindb/unicode_to_hanyu_pinyin.txt`）。
+        //
+        // 必须 include 过滤：同目录下 rime 的预编译词典有 100MB+，不加过滤每个
+        // 测试进程都要打包一份。
+        test.resources.srcDir '../ime-native/src/main/assets'
+        test.resources.include 'pinyindb/**'
+    }
 }
 
 dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib:2.1.20"
+
+    testImplementation "junit:junit:${whaleJunitVersion}"
+    testImplementation "org.jetbrains.kotlin:kotlin-test-junit:${whaleKotlinTestVersion}"
+    testImplementation "com.google.truth:truth:${whaleTruthVersion}"
 }

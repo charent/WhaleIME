@@ -43,3 +43,5 @@ ime-native/third_party/ncnn-android/x86_64/
 
 # docs 暂不入库（内含约 1.1 GB 的 rime-frost 词库与探针产物），后续单独处理
 docs
+
+/handoff/
