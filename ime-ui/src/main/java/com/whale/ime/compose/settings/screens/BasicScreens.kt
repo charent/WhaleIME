@@ -92,12 +92,18 @@ fun AboutScreen(
 
         item {
             SettingsGroup(title = string(R.string.app_version)) {
-                // 三行统一为「标题 + 下一行的值」：
+                // 各行统一为「标题 + 下一行的值」：
                 // 值不再放在行尾，行高一致，箭头也就落在同一水平线上（不会一行居中对齐、一行偏下）
                 SettingNavRow(
                     title = string(R.string.version),
                     summary = androidVersionName,
                     onClick = { open(context, "${AppLinks.WHALE_IME_REPO}/releases/latest") },
+                )
+                // 无联网权限，检查更新与构建哈希一样：只把 GitHub 页面交给浏览器
+                SettingNavRow(
+                    title = string(R.string.check_update),
+                    summary = string(R.string.check_update_summary),
+                    onClick = { open(context, "${AppLinks.WHALE_IME_REPO}/releases") },
                 )
                 SettingNavRow(
                     title = string(R.string.build_git_hash),

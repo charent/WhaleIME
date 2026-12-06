@@ -1,8 +1,11 @@
 package com.whale.ime.compose.keyboard
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Indication
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -143,12 +146,21 @@ internal fun channelDistance(a: Color, b: Color): Float = max(
  * 早期版本在按下时把控件缩小 6%~14%，在键盘这种密集、快速点击的界面上
  * 会让整块界面的视觉重心连续下沉，用户反馈容易「定位晕眩」。
  * 改成纯 ripple 后，反馈只发生在按下的那一点，局部扩散，不牵动整屏。
+ *
+ * [indication] 传 `null` 可用于「涟漪由外部常驻图层代画」的场景（见
+ * [ToolbarRippleState]）：按钮节点会在点击后立刻被销毁，自己画的涟漪活不到动画结束。
  */
 @Composable
 fun Modifier.imeClickable(
     enabled: Boolean = true,
+    indication: Indication? = LocalIndication.current,
     onClick: () -> Unit,
-): Modifier = clickable(enabled = enabled, onClick = onClick)
+): Modifier = clickable(
+    interactionSource = remember { MutableInteractionSource() },
+    indication = indication,
+    enabled = enabled,
+    onClick = onClick,
+)
 
 /** 圆形图标按钮：候选栏入口、面板操作、分页图标统一用这一套 */
 @Composable

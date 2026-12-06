@@ -3,6 +3,8 @@ package com.whale.ime.compose.keyboard
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +41,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -117,6 +122,8 @@ fun CandidateBar(
 
     val overhang = with(density) { env.composingOverhang.toDp() }
     val gap = with(density) { bottomGapPx.toDp() }
+    // 工具栏按钮的涟漪图层：必须挂在候选栏根节点上才活得过「点开面板 → 工具行被替换」
+    val rippleState = remember { ToolbarRippleState() }
     // 面板态（符号/表情、剪贴板/常用语、功能宫格、编辑键盘）：工具栏右侧是「×」关面板；
     // 只有真正的输入键盘上才是「收起输入法」
     val panelOpen = keyboardType.isPanelKeyboardType()
@@ -172,7 +179,7 @@ fun CandidateBar(
                                     keyboardMenuPreset[KeyboardMenuMode.Emojicon],
                                 ),
                                 controller = controller,
-                                panelOpen = panelOpen,
+                                rippleState = rippleState,
                             )
 
                             BarBranch.ClipboardMenu -> {
@@ -194,7 +201,7 @@ fun CandidateBar(
                                 MenuRow(
                                     items = items,
                                     controller = controller,
-                                    panelOpen = panelOpen,
+                                    rippleState = rippleState,
                                     clipboardLocked = uiState.clipboardLocked,
                                 )
                             }
@@ -205,7 +212,7 @@ fun CandidateBar(
                                 MenuRow(
                                     items = BarMenuStore.items,
                                     controller = controller,
-                                    panelOpen = panelOpen,
+                                    rippleState = rippleState,
                                     reorderable = uiState.settingsPage == SettingsPage.Customize,
                                     onReorder = { next -> BarMenuStore.update(next) },
                                     onReorderFinished = { persistKeepOrder(BarMenuStore.items) },
@@ -213,9 +220,34 @@ fun CandidateBar(
                             }
                         }
                     }
+
+                    // 右侧按钮放在分支之外：工具栏态 / 面板态共用同一个节点，
+                    // 点「×」关面板时节点不会被换掉，Material ripple 才能走完。
+                    ImeIconButton(
+                        iconRes = if (panelOpen) R.drawable.ic_menu_close else R.drawable.ic_menu_arrow_down,
+                        contentDescription = controller.string(
+                            if (panelOpen) R.string.keyboard_iv_menu_close_panel else R.string.keyboard_iv_menu_close
+                        ),
+                        tint = palette.onSurface,
+                        modifier = Modifier.padding(end = 4.dp),
+                        size = 44.dp,
+                        iconSize = 26.dp,
+                        onClick = {
+                            // 面板态只关面板，回到输入键盘后才收起输入法
+                            if (panelOpen) controller.closePanel()
+                            else controller.onMenuAction(KeyboardMenuMode.CloseSKB)
+                        },
+                    )
                 }
             }
         }
+
+        // 涟漪覆盖层：铺满整条候选栏、画在所有控件之上；它与工具行平级，
+        // 因此工具行（含被点的那个按钮）整个被换掉时它依然在，动画能自然走完。
+        ToolbarRippleOverlay(
+            state = rippleState,
+            modifier = Modifier.matchParentSize(),
+        )
     }
 }
 
@@ -497,15 +529,14 @@ private fun CandidateChip(
  * 居中区域由左右两个固定按钮之间的空间构成，工具再多可横滑；
  * 数量上限 [MAX_TOOLBAR_ITEMS]，超出的自定义项按配置顺序截断。
  *
- * @param panelOpen 当前是不是面板态（见 `isPanelKeyboardType`）。是则右侧按钮是「×」，
- *   只关闭面板回到输入键盘；否则是「收起输入法」的下箭头。
+ * @param rippleState 候选栏根节点上的常驻涟漪图层（工具按钮点完可能立刻被换掉，见该类注释）。
  * @param clipboardLocked 剪贴板面板的锁定态：锁头按钮据此高亮，点按后立即重绘。
  */
 @Composable
 private fun MenuRow(
     items: List<KeyboardMenuItem>,
     controller: ImeController,
-    panelOpen: Boolean,
+    rippleState: ToolbarRippleState,
     clipboardLocked: Boolean = false,
     reorderable: Boolean = false,
     onReorder: ((List<KeyboardMenuItem>) -> Unit)? = null,
@@ -513,6 +544,15 @@ private fun MenuRow(
 ) {
     val palette = LocalImePalette.current
     val scrollState = rememberScrollState()
+
+    // 按钮自己的 Material ripple 会在「点开面板 → 工具行被换掉」时随节点一起消失，
+    // 所以改由候选栏根节点的常驻图层代画（见 ToolbarRippleState）。
+    // 手势闭包按 mode 记忆化，颜色用 rememberUpdatedState 读最新值（换主题后不必重启手势）。
+    val rippleCornerPx = with(LocalDensity.current) { MENU_ITEM_CORNER.toPx() }
+    val rippleColorState = rememberUpdatedState(
+        palette.onSurface.copy(alpha = if (palette.isDark) 0.10f else 0.12f)
+    )
+    val rippleCornerState = rememberUpdatedState(rippleCornerPx)
 
     // 拖拽排序（仅定制工具栏页启用）：没有内部副本，每次交换直接通过 [onReorder]
     // 把新顺序上抛给持有状态的一方，界面立即重排；松手时 [onReorderFinished] 落库。
@@ -558,11 +598,28 @@ private fun MenuRow(
                         val isLocked = item.keyboardMenuMode == KeyboardMenuMode.LockClipBoard && clipboardLocked
                         val tint = if (isLocked) palette.accent else palette.onSurface
                         val dragging = dragIndex == idx
+                        var itemCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                         Box(
                             modifier = Modifier
                                 .zIndex(if (dragging) 1f else 0f)
                                 .graphicsLayer { translationX = if (dragging) dragOffset else 0f }
                                 .size(MENU_ITEM_SIZE)
+                                .onGloballyPositioned { itemCoords = it }
+                                // 按下即发涟漪（Initial 阶段只读不消费，不干扰 clickable 与拖拽排序）
+                                .pointerInput(item.keyboardMenuMode) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Initial,
+                                        )
+                                        rippleState.press(
+                                            item = itemCoords,
+                                            position = down.position,
+                                            color = rippleColorState.value,
+                                            cornerRadiusPx = rippleCornerState.value,
+                                        )
+                                    }
+                                }
                                 .then(
                                     if (reorderable) {
                                         Modifier.pointerInput(item.keyboardMenuMode) {
@@ -602,9 +659,10 @@ private fun MenuRow(
                                         Modifier
                                     }
                                 )
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(MENU_ITEM_CORNER))
                                 .background(if (isLocked) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
-                                .imeClickable {
+                                // 涟漪由 [rippleState] 的常驻图层代画，节点自己不再画
+                                .imeClickable(indication = null) {
                                     InputFeedbacks.tryPlayKeyDown()
                                     InputFeedbacks.tryVibrate()
                                     controller.onMenuAction(item.keyboardMenuMode)
@@ -622,26 +680,14 @@ private fun MenuRow(
                 }
             }
         }
-        ImeIconButton(
-            iconRes = if (panelOpen) R.drawable.ic_menu_close else R.drawable.ic_menu_arrow_down,
-            contentDescription = controller.string(
-                if (panelOpen) R.string.keyboard_iv_menu_close_panel else R.string.keyboard_iv_menu_close
-            ),
-            tint = palette.onSurface,
-            modifier = Modifier.padding(end = 4.dp),
-            size = 44.dp,
-            iconSize = 26.dp,
-            onClick = {
-                // 面板态只关面板，回到输入键盘后才收起输入法
-                if (panelOpen) controller.closePanel()
-                else controller.onMenuAction(KeyboardMenuMode.CloseSKB)
-            },
-        )
     }
 }
 
 private val MENU_ITEM_SIZE = 44.dp
 private val MENU_ITEM_SPACING = 10.dp
+
+/** 工具栏按钮的圆角：既用于按钮 clip，也用于外部涟漪图层的裁切，必须是同一个值 */
+private val MENU_ITEM_CORNER = 12.dp
 
 /** 候选栏自定义工具的数量上限：再多就拥挤、容易误触 */
 private const val MAX_TOOLBAR_ITEMS = 5

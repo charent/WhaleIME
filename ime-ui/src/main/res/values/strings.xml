@@ -136,6 +136,8 @@
     <string name="version">版本</string>
     <string name="build_git_hash">构建哈希</string>
     <string name="build_time">构建时间</string>
+    <string name="check_update">检查更新</string>
+    <string name="check_update_summary">本输入法无联网权限，点击前往 GitHub 发布页查看最新版本</string>
     <string name="clipboard">剪贴板</string>
     <string name="full_display_keyboard">全面屏键盘优化</string>
     <string name="keyboard_full_display_advanced_tip">多功能键盘</string>
@@ -460,7 +462,7 @@
     <string name="settings_entry_feedback_summary">按键音 / 触感强度 / 跟随系统</string>
     <string name="settings_entry_advanced">高级设置</string>
     <string name="settings_entry_advanced_summary">隐藏桌面图标 / 导出崩溃日志</string>
-    <string name="settings_entry_about_summary">版本 / 开源许可 / 隐私政策</string>
+    <string name="settings_entry_about_summary">版本 / 检查更新 / 开源许可 / 隐私政策</string>
     <string name="settings_sound_level">音量档位</string>
     <string name="settings_vibration_level">强度档位</string>
     <string name="settings_level_unit">档</string>
