@@ -35,7 +35,7 @@ object CorrectionSchema {
     private const val TAG = "PinyinCorrection"
 
     /** 我们生成的 patch 首行标记：只有带这行的文件才允许删/改 */
-    private const val HEADER = "# 由输入法设置自动生成，勿手改（见 CorrectionSchema）"
+    internal const val HEADER = "# 由输入法设置自动生成，勿手改（见 CorrectionSchema）"
 
     /** `rime-user/build/`：部署产物目录 */
     private const val BUILD_DIR = "build"
@@ -44,12 +44,12 @@ object CorrectionSchema {
     private const val DEPLOY_MARK_CONTENT = "deploy completed\n"
 
     /** 一个需要同步 patch 的方案：文件名（不含 `.custom.yaml`）与规则生成器 */
-    private class Target(
+    internal class Target(
         val schemaFile: String,
         val rules: (fuzzy: Boolean, vAsU: Boolean) -> List<String>,
     )
 
-    private val TARGETS = listOf(
+    internal val TARGETS = listOf(
         Target("pinyin") { fuzzy, vAsU -> pinyinAlgebraRules(fuzzy, vAsU) },
         Target("t14_pinyin") { fuzzy, vAsU -> t14AlgebraRules(fuzzy, vAsU) },
     )
@@ -57,8 +57,9 @@ object CorrectionSchema {
     /**
      * 把当前偏好同步到各方案的 custom patch，必要时重部署。
      *
-     * - 偏好等于 schema 默认（纠错开、模糊关、v 键关）→ 不需要 patch：有我们生成的则删掉；
-     * - 偏好非默认 → 写 patch；内容没变且部署产物在 → 直接返回（绝大多数启动零开销）；
+     * - 规则为空（模糊音与 v 键都关）且纠错开 → 与 schema 默认一致：不需要 patch，
+     *   有我们生成的那个文件则删掉；
+     * - 需要 patch → 写文件；内容没变且部署产物在 → 直接返回（绝大多数启动零开销）；
      * - 部署产物（`rime-user/build`）缺失（首装、词库版本变更被清、异常被清理）→ 即使 patch
      *   内容没变也补一次部署，否则 patch 不会生效。
      *
@@ -77,8 +78,16 @@ object CorrectionSchema {
         if (needsRedeploy) redeployAndReselect(context)
     }
 
-    /** @return true 表示 patch 有变化，需要重部署 */
-    private fun syncTarget(
+    /**
+     * 同步单个方案的 patch 文件（不部署）。
+     *
+     * `internal` 是为了单测：它只碰文件系统，给定的 [userDir] 可以是临时目录，
+     * 所以「默认不写 / 用户手改的文件不覆盖 / 内容没变不重写 / 部署产物缺失要重部署」
+     * 这些分支都能纯 JVM 覆盖。
+     *
+     * @return true 表示 patch 有变化，需要重部署
+     */
+    internal fun syncTarget(
         userDir: File,
         target: Target,
         correction: Boolean,
@@ -159,7 +168,7 @@ object CorrectionSchema {
         }.trimEnd() + "\n"
 
     /** 26 键：拼音层的规则（与 vAsU / 模糊音设置一一对应） */
-    private fun pinyinAlgebraRules(fuzzy: Boolean, vAsU: Boolean): List<String> = buildList {
+    internal fun pinyinAlgebraRules(fuzzy: Boolean, vAsU: Boolean): List<String> = buildList {
         if (vAsU) add(V_AS_U_RULE)
         if (fuzzy) addAll(FUZZY_RULES)
     }
@@ -171,7 +180,7 @@ object CorrectionSchema {
      * 所以由 `gen-t14-algebra.py` 预先算出「每个音节的模糊变体对应的键码」，
      * 这里只负责在开关打开时把整段规则追加进 `t14_pinyin.custom.yaml`。
      */
-    private fun t14AlgebraRules(fuzzy: Boolean, vAsU: Boolean): List<String> = buildList {
+    internal fun t14AlgebraRules(fuzzy: Boolean, vAsU: Boolean): List<String> = buildList {
         if (vAsU) addAll(T14KeyUtils.vAsURules)
         if (fuzzy) addAll(T14KeyUtils.fuzzyRules)
     }

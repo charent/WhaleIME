@@ -20,8 +20,14 @@ object DoublePinYinUtils {
         ';' to "ing",
     )
 
+    /**
+     * 方案 id -> 键位表。
+     *
+     * 只登记了零声母/双字母声母差异明显的三种方案，其余（flypy / mspy / sogou / natural）
+     * 的 zh/ch/sh 键位恰好与自然码一致，直接回落到 [double_pinyin]。
+     */
     val doublePinyinMap = mapOf(
-        "double_pinyin_ziguang" to double_pinyin_abc,
+        "double_pinyin_abc" to double_pinyin_abc,
         "double_pinyin_ziguang" to double_pinyin_ziguang,
     )
 

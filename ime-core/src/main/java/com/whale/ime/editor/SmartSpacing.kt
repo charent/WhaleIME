@@ -41,6 +41,12 @@ object SmartSpacing {
     /** 上一次提交的时间；0 表示没有待匹配的提交 */
     private var pendingCommitAt = 0L
 
+    /**
+     * 时间源。窗口判定（[consumeOwnCommit]）要靠它，做成可替换是因为
+     * `SystemClock.uptimeMillis()` 在纯 JVM 单元测试里恒为 0。
+     */
+    internal var clock: () -> Long = SystemClock::uptimeMillis
+
     fun isCjk(codePoint: Int): Boolean =
         Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN
 
@@ -119,7 +125,7 @@ object SmartSpacing {
             SentenceCase.lastDecisiveCodePoint(raw)?.let { lastDecisiveCodePoint = it }
         }
         pendingCommitLength = (committed.length - replaced).coerceAtLeast(0)
-        pendingCommitAt = SystemClock.uptimeMillis()
+        pendingCommitAt = clock()
     }
 
     /** 缓存不可信（删除 / 换输入框 / 光标被挪走）：下次提交前回读编辑框 */
@@ -143,7 +149,7 @@ object SmartSpacing {
         val delta = newSelStart - oldSelStart
         if (delta == 0) return true
         if (pendingCommitAt == 0L) return false
-        val now = SystemClock.uptimeMillis()
+        val now = clock()
         if (now - pendingCommitAt > COMMIT_SELECTION_WINDOW_MS) {
             pendingCommitLength = 0
             pendingCommitAt = 0L

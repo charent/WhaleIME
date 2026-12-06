@@ -1,7 +1,6 @@
 package com.whale.ime.engine.schema
 
 import com.google.common.truth.Truth.assertThat
-import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -79,13 +78,9 @@ class DoublePinYinUtilsTest {
     }
 
     /**
-     * 已知缺陷（待修）：`doublePinyinMap` 的第一个键写成了 `double_pinyin_ziguang`，
-     * 与第二个键重复，因此 `double_pinyin_abc` 方案永远落回自然码表
-     * （abc 方案本应是 a=zh、e=ch、v=sh）。
-     *
-     * 修法是把它改成 `"double_pinyin_abc" to double_pinyin_abc`，修好后删掉 @Ignore。
+     * `doublePinyinMap` 曾经把 abc 的键位表误挂到 `double_pinyin_ziguang` 名下，
+     * 同一个键重复登记，于是 abc 方案永远落回自然码表（v=zh），组合串显示错字。
      */
-    @Ignore("已知缺陷：abc 方案的键位表被误挂在 ziguang 名下")
     @Test
     fun `ABC 方案用 ABC 键位`() {
         assertThat(DoublePinYinUtils.getDoublePinYinComposition("double_pinyin_abc", "a", "")).isEqualTo("zh")

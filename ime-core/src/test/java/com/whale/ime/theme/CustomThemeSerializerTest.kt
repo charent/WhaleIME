@@ -4,7 +4,6 @@ import com.google.common.truth.Truth.assertThat
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import org.junit.Ignore
 import org.junit.Test
 
 /**
@@ -58,15 +57,9 @@ class CustomThemeSerializerTest {
     }
 
     /**
-     * 已知缺陷：`CustomThemeSerializer` 里定义了 `strategies` / `knownVersions` /
-     * `FALLBACK_VERSION`，但没有任何地方调用它们——`transformDeserialize` 只剥离
-     * `version`，不补齐 1.0 版本缺失的 4 个字段。结果是旧主题文件在
-     * `ThemeFilesManager` 里反序列化失败后被静默丢弃。
-     *
-     * 修法：在 `transformDeserialize` 里按 version 依次应用 `strategies`，
-     * 修好后删掉 @Ignore。
+     * 1.0 的主题文件缺 2.0 的 4 个必填字段。没有迁移时反序列化直接抛异常，
+     * `ThemeFilesManager` 再用 `runCatching` 吞掉——表现是「升级后自定义主题静默消失」。
      */
-    @Ignore("已知缺陷：迁移策略未接线，1.0 主题文件会反序列化失败")
     @Test
     fun `旧版本主题文件被补齐字段`() {
         val legacy = """
@@ -87,6 +80,48 @@ class CustomThemeSerializerTest {
             }
         """.trimIndent()
         val decoded = json.decodeFromString(CustomThemeSerializer, legacy)
+        // popupBackgroundColor 是 2.0 唯一新增的必填字段（其余几个键只写不读，见序列化器注释）
         assertThat(decoded.popupBackgroundColor).isEqualTo(decoded.barColor)
+        assertThat(decoded.isDark).isFalse()
+        assertThat(decoded.name).isEqualTo("旧主题")
+    }
+
+    @Test
+    fun `显式 1_0 版本号同样触发迁移`() {
+        val text = json.encodeToString(CustomThemeSerializer, theme)
+            .replaceFirst("\"version\":\"2.0\"", "\"version\":\"1.0\"")
+        val (decoded, needsMigration) = json.decodeFromString(CustomThemeSerializer.WithMigrationStatus, text)
+        assertThat(needsMigration).isTrue()
+        // 2.0 的字段本来就在（这是新格式的文件），迁移不能把它们改坏
+        assertThat(decoded).isEqualTo(theme)
+    }
+
+    @Test
+    fun `带背景图的旧主题用预设弹窗底色`() {
+        // 有背景图时截图底色取自预设主题，而不是靠不住的 barColor
+        val legacy = """
+            {
+              "name": "旧主题",
+              "isDark": true,
+              "backgroundImage": {
+                "croppedFilePath": "/x/crop.png",
+                "srcFilePath": "/x/src.png",
+                "brightness": 70,
+                "cropRect": null
+              },
+              "keyboardResources": 0,
+              "barColor": -2709844,
+              "keyboardColor": -2699292,
+              "keyBackgroundColor": -263171,
+              "keyTextColor": -13421521,
+              "accentKeyBackgroundColor": 1019391,
+              "accentKeyTextColor": -1,
+              "keyPressHighlightColor": 520093696,
+              "functionKeyBackgroundColor": -5262916,
+              "functionKeyPressHighlightColor": 520093696
+            }
+        """.trimIndent()
+        val decoded = json.decodeFromString(CustomThemeSerializer, legacy)
+        assertThat(decoded.popupBackgroundColor).isEqualTo(ThemePreset.PixelDark.popupBackgroundColor)
     }
 }

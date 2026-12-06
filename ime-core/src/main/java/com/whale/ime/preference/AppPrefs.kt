@@ -2,6 +2,7 @@ package com.whale.ime.preference
 
 import android.content.SharedPreferences
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.edit
 import com.whale.ime.boot.Launcher
 import com.whale.ime.config.SchemaIds
@@ -172,6 +173,19 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
                 return
             instance = AppPrefs(sharedPreferences)
             sharedPreferences.registerOnSharedPreferenceChangeListener(getInstance().onSharedPreferenceChangeListener)
+        }
+
+        /**
+         * 仅供测试：把单例重新绑定到给定的一份 SharedPreferences。
+         *
+         * [init] 是幂等的，而单元测试里每个用例都是一个新的 Application（新的
+         * SharedPreferences 实例），不复位就会读到上一个用例的偏好。
+         */
+        @VisibleForTesting
+        internal fun resetForTest(sharedPreferences: SharedPreferences) {
+            val prefs = AppPrefs(sharedPreferences)
+            instance = prefs
+            sharedPreferences.registerOnSharedPreferenceChangeListener(prefs.onSharedPreferenceChangeListener)
         }
 
         fun getInstance() = instance!!

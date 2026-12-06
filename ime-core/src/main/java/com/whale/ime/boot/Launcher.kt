@@ -2,6 +2,7 @@ package com.whale.ime.boot
 
 import android.annotation.SuppressLint
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import com.whale.ime.boot.rime.RimeDataInstaller
 import com.whale.ime.clipboard.ClipboardExpiry
 import com.whale.ime.clipboard.ClipboardHelper
@@ -28,6 +29,18 @@ class Launcher {
         this.context = context
         currentInit()
         onInitDataChildThread()
+    }
+
+    /**
+     * 仅供测试：只注入 [context]，**不跑** [initData] 的一整套初始化。
+     *
+     * `WhaleDatabase.instance`、`Density`、`Environment` 这些全局单例都直接读
+     * `Launcher.instance.context`，单元测试只需要这一个字段；而 [initData] 会注入拼音表、
+     * 建库、启动 Rime 引擎、预热表情字体——在 Robolectric 里既慢又没必要。
+     */
+    @VisibleForTesting
+    internal fun attachForTest(context: Context) {
+        this.context = context
     }
 
     private fun currentInit() {

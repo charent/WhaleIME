@@ -100,7 +100,7 @@ abstract class WhaleDatabase : RoomDatabase() {
          * 也不能用 REPLACE 覆盖：会把用户改过的快捷码、置顶状态一起冲掉。
          * 所以按内容主键做 INSERT IGNORE——只补缺的，一行都不动。
          */
-        private const val PHRASE_SEED_VERSION = 2
+        internal const val PHRASE_SEED_VERSION = 2
 
         /**
          * 常用语种子：都是「打开就能用」的高频短句。
@@ -169,12 +169,12 @@ abstract class WhaleDatabase : RoomDatabase() {
         )
 
         /** 按种子版本幂等地补齐常用语；已存在的行（含用户改过的快捷码）不动 */
-        private fun seedPhrases() {
+        private fun seedPhrases(db: WhaleDatabase) {
             val version = runCatching { AppPrefs.getInstance().internal.phraseSeedVersion }.getOrNull()
                 ?: return
             if (version.getValue() >= PHRASE_SEED_VERSION) return
             runCatching {
-                instance.phraseDao().insertIgnore(DEFAULT_PHRASES)
+                db.phraseDao().insertIgnore(DEFAULT_PHRASES)
                 version.setValue(PHRASE_SEED_VERSION)
             }
         }
@@ -185,13 +185,16 @@ abstract class WhaleDatabase : RoomDatabase() {
          * - 侧边栏符号：表里一个都没有才写默认（用户删光某一类时另一类还在，不会误判）；
          * - 功能宫格与工具栏：整表为空才写默认；
          * - 常用语：按 [PHRASE_SEED_VERSION] 幂等补缺。
+         *
+         * [db] 可传入是为了单测能在 `Room.inMemoryDatabaseBuilder` 上直接验证幂等性
+         * （生产路径不传，用 [instance]）。
          */
-        private fun seedIfEmpty() {  //初始化数据库数据
-            if (instance.sideSymbolDao().getAllSideSymbolPinyin().isEmpty()) {
-                instance.sideSymbolDao().insertAll(defaultSideSymbols())
+        internal fun seedIfEmpty(db: WhaleDatabase = instance) {  //初始化数据库数据
+            if (db.sideSymbolDao().getAllSideSymbolPinyin().isEmpty()) {
+                db.sideSymbolDao().insertAll(defaultSideSymbols())
             }
-            seedPhrases()
-            if(instance.skbFunDao().getAllMenu().isEmpty()) {
+            seedPhrases(db)
+            if(db.skbFunDao().getAllMenu().isEmpty()) {
                 val skbFuns = buildList {
                     // 常驻工具栏默认：切换输入法、剪贴板、表情输入、文本编辑（position 即工具栏顺序）
                     add(SkbFun(name = KeyboardMenuMode.SwitchKeyboard.name, isKeep = 1, position = 0))
@@ -203,7 +206,7 @@ abstract class WhaleDatabase : RoomDatabase() {
                         add(SkbFun(name = mode.name, isKeep = 0, position = index))
                     }
                 }
-                instance.skbFunDao().insertAll(skbFuns)
+                db.skbFunDao().insertAll(skbFuns)
             }
         }
     }

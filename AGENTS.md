@@ -150,6 +150,10 @@ pwsh -File scripts/run-tests.ps1                   # 单元测试（-Module core
   `KeyboardBuilder.instance.clearKeyboardMap()` + `KeyboardManager.instance.clearKeyboard()`；Compose 根还需要
   `applyPreferredHeight()`（`ImeService.onConfigurationChanged` 与 `SettingsEffects.rebuildKeyboard()` 是两处范例）。
 - `ThemeManager` 管理内置/自定义主题并通知监听者，主题变更经 `controller.bumpKeyboardRevision()` 生效。
+- 自定义主题文件（应用外部目录的 json）带 `version`，旧版本文件由 `theme/CustomThemeSerializer` 的
+  `MigrationStrategy` 逐级补齐缺的字段：**加必填字段时必须提升 `CURRENT_VERSION` 并补一条迁移**，否则旧文件
+  反序列化失败、被 `ThemeFilesManager` 的 `runCatching` 静默丢弃（表现为「升级后自定义主题消失」）。迁移只能补
+  `Theme.Custom` 上真实存在的键——读取方的 `Json` 是 `ignoreUnknownKeys = false`，多写一个键同样读不出来。
 - 另有 `compose/crop`（自定义主题裁图，替代旧的 vendored cropper）、`KeyboardEditor`、`GestureTuning`、
   `LocalIme` 等支撑文件。
 
@@ -196,8 +200,9 @@ pwsh -File scripts/run-tests.ps1                   # 单元测试（-Module core
 
 - `user_word` 表（实体 `UserWord`，`word` + `code`）存用户新增/纠正的词，与 `phrase`（常用语）严格分开：
   常用语只在面板里用，用户词只在编码精确命中时作为置顶候选注入。
-- `UserWordManager`（`userword/UserWordManager.kt`）是唯一读写入口，维护两套内存索引——按「当时敲的编码」和按
-  「词本身的读音前缀」——因为候选注入在每次按键都会发生，不能查库。写入一律走它，索引才不脏。
+- `UserWordManager`（`userword/UserWordManager.kt`）是唯一读写入口，只做持久化编排；两套内存索引——按「当时敲的
+  编码」和按「词本身的读音前缀」——在 `userword/UserWordIndex.kt`（不含 Room，可纯 JVM 单测）。索引必须留在内存里，
+  因为候选注入在每次按键都会发生，不能查库；写入一律走 `UserWordManager`，索引才不脏。
   容量与注入上限在常量里：`MAX_WORDS`(20000)、`MAX_INJECT`(3)、`MAX_PER_CODE`(8)。
 - 学习入口只有两处：`RimeEngine.flushLearning()`（一次输入结束时结算，选过非首位候选才记）与
   `RimeEngine.learnComposedWord()`（分段选词拼完整串才记，任一段是简拼则不记）。

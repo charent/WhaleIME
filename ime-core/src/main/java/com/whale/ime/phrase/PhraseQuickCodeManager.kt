@@ -1,6 +1,8 @@
 package com.whale.ime.phrase
 
+import androidx.annotation.VisibleForTesting
 import com.whale.ime.storage.WhaleDatabase
+import com.whale.ime.storage.dao.PhraseDao
 import java.util.Locale
 
 /**
@@ -28,7 +30,14 @@ object PhraseQuickCodeManager {
     @Volatile
     private var loaded = false
 
-    private val dao get() = WhaleDatabase.instance.phraseDao()
+    /**
+     * 测试注入点：单元测试没有 `Launcher.instance.context`，`WhaleDatabase.instance` 取不到。
+     * 生产路径保持 `null`，一律走 [WhaleDatabase.instance]。
+     */
+    @VisibleForTesting
+    internal var daoOverride: PhraseDao? = null
+
+    private val dao get() = daoOverride ?: WhaleDatabase.instance.phraseDao()
 
     /** 启动时在后台线程调用：把常用语快捷码全部载入内存 */
     fun load() {
@@ -37,6 +46,15 @@ object PhraseQuickCodeManager {
             if (loaded) return
             rebuildLocked()
             loaded = true
+        }
+    }
+
+    /** 仅供测试：清掉索引与加载状态，与 [daoOverride] 配合使用 */
+    @VisibleForTesting
+    internal fun resetForTest() {
+        synchronized(lock) {
+            index = emptyMap()
+            loaded = false
         }
     }
 

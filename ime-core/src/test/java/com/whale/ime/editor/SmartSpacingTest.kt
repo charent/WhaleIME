@@ -1,5 +1,6 @@
 package com.whale.ime.editor
 
+import android.os.SystemClock
 import com.google.common.truth.Truth.assertThat
 import org.junit.After
 import org.junit.Before
@@ -8,19 +9,23 @@ import org.junit.Test
 /**
  * 中英/中数混输的交界判定与「上一个字符」缓存。
  *
- * 缓存是全局单例，所以每个用例前后都要清空；依赖系统时钟的窗口判定
- * （`consumeOwnCommit` 的超时分支）不在这里测——那需要可替换时钟，属于下一批。
+ * 缓存是全局单例，所以每个用例前后都要清空；时钟也换成可控的假时钟
+ * （`SystemClock.uptimeMillis()` 在纯 JVM 下恒为 0），窗口判定才能测。
  */
 class SmartSpacingTest {
+
+    private var now = 1_000L
 
     @Before
     fun setUp() {
         SmartSpacing.invalidate()
+        SmartSpacing.clock = { now }
     }
 
     @After
     fun tearDown() {
         SmartSpacing.invalidate()
+        SmartSpacing.clock = SystemClock::uptimeMillis
     }
 
     @Test
@@ -129,11 +134,51 @@ class SmartSpacingTest {
         assertThat(SmartSpacing.consumeOwnCommit(0, 5)).isFalse()
     }
 
-    // 提交后的位移窗口判定依赖 SystemClock.uptimeMillis()。纯 JVM 下它恒为 0，
-    // pendingCommitAt 也是 0，会被当成「没有待匹配提交」，所以这几条用例
-    // 必须等 SmartSpacing 引入可替换时钟后（下一批）再补：
-    //   onCommit -> consumeOwnCommit(0, 净字符数) == true
-    //   onCommit -> consumeOwnCommit(0, 净字符数 + 1) == false
-    //   超过 COMMIT_SELECTION_WINDOW_MS 后 == false
+    @Test
+    fun `刚提交后的位移被认作自己上屏`() {
+        SmartSpacing.restore(null, null)
+        SmartSpacing.onCommit("中", "中", 0)
+        // 净字符数 1：回调位移落在 0..1 内就是自己引起的
+        assertThat(SmartSpacing.consumeOwnCommit(0, 1)).isTrue()
+        assertThat(SmartSpacing.consumeOwnCommit(0, 0)).isTrue()
+    }
+
+    @Test
+    fun `位移超出净字符数判为外部挪动`() {
+        SmartSpacing.restore(null, null)
+        SmartSpacing.onCommit("中", "中", 0)
+        // 净字符数 1，却前进了 2：不是这次提交引起的
+        assertThat(SmartSpacing.consumeOwnCommit(0, 2)).isFalse()
+        // 后退（删除）同样不是
+        assertThat(SmartSpacing.consumeOwnCommit(5, 4)).isFalse()
+    }
+
+    @Test
+    fun `替换 preedit 时净字符数按扣除后计算`() {
+        SmartSpacing.restore(null, null)
+        // 提交 2 个字符、替换掉 3 个字符的 preedit：净增 0
+        SmartSpacing.onCommit("中文", "中文", 3)
+        assertThat(SmartSpacing.consumeOwnCommit(0, 1)).isFalse()
+        assertThat(SmartSpacing.consumeOwnCommit(0, 0)).isTrue()
+    }
+
+    @Test
+    fun `匹配窗口边界仍认自己上屏`() {
+        SmartSpacing.restore(null, null)
+        SmartSpacing.onCommit("中", "中", 0)
+        // 恰好 500ms：`>` 才判超时，边界内仍有效
+        now += 500
+        assertThat(SmartSpacing.consumeOwnCommit(0, 1)).isTrue()
+    }
+
+    @Test
+    fun `超过匹配窗口后判为外部挪动并清空待匹配状态`() {
+        SmartSpacing.restore(null, null)
+        SmartSpacing.onCommit("中", "中", 0)
+        now += 501
+        assertThat(SmartSpacing.consumeOwnCommit(0, 1)).isFalse()
+        // 状态已清空：同一时刻再来一次也不会被当成待匹配提交
+        assertThat(SmartSpacing.consumeOwnCommit(0, 1)).isFalse()
+    }
 }
 

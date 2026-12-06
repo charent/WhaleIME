@@ -2,6 +2,7 @@ package com.whale.ime.backup
 
 import android.content.SharedPreferences
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import com.whale.ime.core.R
 import com.whale.ime.boot.Launcher
 import com.whale.ime.theme.ThemeManager
@@ -128,6 +129,15 @@ object UserDataBackup {
         ignoreUnknownKeys = true
     }
 
+    /**
+     * 测试注入点：单元测试用 `Room.inMemoryDatabaseBuilder` 的库，避免碰设备上的 `ime_db`
+     * （开库回调会在后台线程补种默认数据，与用例互相干扰）。
+     */
+    @VisibleForTesting
+    internal var dbOverride: WhaleDatabase? = null
+
+    private val db get() = dbOverride ?: WhaleDatabase.instance
+
     private val context get() = Launcher.instance.context
 
     private val themeDir get() = File(context.getExternalFilesDir(null), "theme")
@@ -137,7 +147,6 @@ object UserDataBackup {
     // ---------------------------------------------------------------- 统计
 
     fun stats(): Stats {
-        val db = WhaleDatabase.instance
         return Stats(
             manualWords = db.userWordDao().countQuery("", UserWord.SOURCE_MANUAL),
             learnedWords = db.userWordDao().countQuery("", UserWord.SOURCE_LEARNED),
@@ -160,7 +169,6 @@ object UserDataBackup {
         prefGroups: Set<String> = emptySet(),
         timestamp: Long = System.currentTimeMillis(),
     ): Result<Manifest> = runCatching {
-        val db = WhaleDatabase.instance
         val counts = linkedMapOf<String, Int>()
 
         val words = if (BackupCategory.USER_DICT.id in categories ||
@@ -274,7 +282,6 @@ object UserDataBackup {
                 throw IllegalStateException(context.getString(R.string.backup_error_newer_format))
             }
 
-            val db = WhaleDatabase.instance
             val counts = linkedMapOf<String, Int>()
             var needsRestart = false
 
