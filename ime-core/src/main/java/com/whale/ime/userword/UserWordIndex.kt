@@ -43,7 +43,9 @@ private val PINYIN_FORMAT = HanyuPinyinOutputFormat().apply {
  * - [index]（编码 -> 词）：**用户当时是按哪串键把这个词教会/加进来的**。等值命中，最快；
  * - [abbrevIndex]（读音 -> 词）：**这个词本身怎么读**。同一个词的合法输入形态是所有音节各自
  *   取「完整拼写 / 词内读音前缀 / 词内读音首字母」的任意组合（`shide` / `shid` / `shd` / `sd` 都对），
- *   只认其中一串就会漏（见 [SyllableForm]、[matchesAbbreviation]）；
+ *   只认其中一串就会漏（见 [SyllableForm]、[matchesAbbreviation]）；但**整串输入本身是一个完整
+ *   音节**（`chu` / `shu`）时只认完整拼写 —— 否则 `c`+`hu`、`s`+`hu` 拼出的短串会和「出/书」
+ *   这类完整拼音撞车，抢走它们的候选首位；
  * - [wordIndex]（词文本 -> 词）：上屏后的联想，与「当时按了哪串键」无关。
  *
  * 线程安全由调用方（[UserWordManager]）的锁保证，本类不加锁。
@@ -156,6 +158,8 @@ internal class UserWordIndex(
      *    这是最强的信号，排最前；
      * 2. **读音缩写**：`shide` / `shid` / `shd` / `sd` 都能命中同一个词（见 [matchesAbbreviation]）。
      *    这一段的键不是「某一次按键」，而是「词的读音」，所以同一句话怎么打都认。
+     *    但**整串是完整音节**时这一段只认完整拼写：`chu`（出/初/除 的全拼）不能被
+     *    「传话」的 `c` + `hu` 认领，`shu`（书/数/属 的全拼）同理。
      *
      * @param allowAbbreviation 英文方案下传 false：那里的按键串不是拼音，缩写匹配只会误伤
      */
@@ -176,10 +180,14 @@ internal class UserWordIndex(
         if (allowAbbreviation && result.size < limit &&
             code.length >= 2 && code.all { it in 'a'..'z' }
         ) {
+            // 整串本身就是一个合法完整音节（`shu` / `chu` / `xian`）时只认完整拼写：
+            // 一个完整音节**不可能**是一条多音节词的简写，允许缩写只会让完整拼音的候选
+            // 被无关用户词抢位（见 [matchesAbbreviation] 的「完整音节」一段）。
+            val allowShorthand = !T14KeyUtils.isCompleteSyllable(code)
             val bucket = abbrevIndex[code[0]].orEmpty()
             val matched = ArrayList<UserWord>(4)
             for (form in bucket) {
-                if (matchesAbbreviation(code, form.syllables)) matched.add(form.word)
+                if (matchesAbbreviation(code, form.syllables, allowShorthand)) matched.add(form.word)
             }
             // 同一首字母下可能有多个词命中，按词条自身的权重/命中次数排
             matched.sortWith(UserWord.RANK_COMPARATOR)
@@ -332,8 +340,20 @@ internal class UserWordIndex(
      * 缩写（2、3）只认词内读音，而不是「任意读音的任意前缀/首字母」：后者会让输入串被切到
      * 任意位置去凑一个生僻读法 —— `shu` = `sh`(en) + `hu`(ai)、`sh` = `s`(hen) + `h`(uai)
      * 都能命中「深圳」（见 [SyllableForm]）。生僻读音只保留「完整拼写」这条强约束。
+     *
+     * **完整音节**：当 [allowShorthand] = false（整串输入本身就是一个合法完整音节，如
+     * `shu` / `chu`）时，只保留第 1 种形态。缩写形态的每一段都可以只取 1~n 个字母，于是
+     * 两字词的「首字母 + 前缀」能拼出一个**与完整拼音同形的短串**：
+     * `传话`(chuan + hua) 被 `c` + `hu` 凑成 `chu`、`说话`(shuo + hua) 被 `s` + `hu` 凑成
+     * `shu`。这些短串本身就是 `出/初/除`、`书/数/属` 的完整拼音，而用户词命中会被注入到
+     * 候选最前（见 `CustomEngine.processPhrase`），结果就是「打完整拼音，第一候选变成一条
+     * 毫不相关的用户词」。完整音节绝不可能是一条多音节词的简写，放任缩写匹配只有坏处。
      */
-    private fun matchesAbbreviation(input: String, syllables: List<SyllableForm>): Boolean {
+    private fun matchesAbbreviation(
+        input: String,
+        syllables: List<SyllableForm>,
+        allowShorthand: Boolean = true,
+    ): Boolean {
         if (syllables.isEmpty()) return false
         var minLength = 0
         var maxLength = 0
@@ -350,17 +370,19 @@ internal class UserWordIndex(
             var advanced = false
             for (start in 0 until size) {
                 if (!reachable[start]) continue
-                // 单字母简拼：只认词内读音的首字母（生僻读法的首字母会拼出「sh 深圳」这种假码）
-                if (input[start] == form.primary[0]) {
-                    next[start + 1] = true
-                    advanced = true
-                }
-                // 词内读音的任意前缀（含全拼）：只有它值得放宽，见 SyllableForm 的说明
-                val limit = minOf(form.primary.length, size - start)
-                for (length in 2..limit) {
-                    if (form.primary.regionMatches(0, input, start, length)) {
-                        next[start + length] = true
+                if (allowShorthand) {
+                    // 单字母简拼：只认词内读音的首字母（生僻读法的首字母会拼出「sh 深圳」这种假码）
+                    if (input[start] == form.primary[0]) {
+                        next[start + 1] = true
                         advanced = true
+                    }
+                    // 词内读音的任意前缀（含全拼）：只有它值得放宽，见 SyllableForm 的说明
+                    val limit = minOf(form.primary.length, size - start)
+                    for (length in 2..limit) {
+                        if (form.primary.regionMatches(0, input, start, length)) {
+                            next[start + length] = true
+                            advanced = true
+                        }
                     }
                 }
                 // 所有读音的完整拼写：全拼容错（生僻读音也只走到这里）

@@ -64,6 +64,17 @@ object T14KeyUtils {
     /** 拼音字母 → 14 键键码；非小写字母原样返回（大写键码/分词符等不变） */
     fun pinyin2KeyChar(c: Char): Char = charToKey[c] ?: c
 
+    /**
+     * 整串是否是一个**合法的完整音节**（`shu` / `chu` / `xian` / `nve`）。
+     *
+     * 用来区分「完整拼音」与「缩写码」：用户词库的读音缩写匹配（见 `UserWordIndex`）
+     * 只能放宽到「每个音节取前缀/首字母」，而 `chu`（c + hu）这类短串恰好能伪装成一个
+     * 完整音节，把 `出/初/除` 的候选位让给一条与输入无关的用户词。
+     * 音节表与九键同源（[T14KeyMap.SYLLABLES]，414 个），不另立一份。
+     */
+    fun isCompleteSyllable(text: String): Boolean =
+        text.isNotEmpty() && syllableToKey.containsKey(text)
+
     /** 拼音（或任意小写串）→ 键码串 */
     fun pinyin2Key(pinyin: String?): String {
         if (pinyin.isNullOrEmpty()) return ""

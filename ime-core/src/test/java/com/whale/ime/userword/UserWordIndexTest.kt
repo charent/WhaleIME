@@ -35,6 +35,12 @@ class UserWordIndexTest {
         '发' to listOf("fa"),
         '频' to listOf("pin"),
         '率' to listOf("lv"),
+        '传' to listOf("chuan", "zhuan"),
+        '话' to listOf("hua"),
+        '说' to listOf("shuo"),
+        '书' to listOf("shu"),
+        '西' to listOf("xi"),
+        '安' to listOf("an"),
     )
 
     /** 词内读音（词组表优先）；未登记的词回落到逐字首选读音 */
@@ -90,6 +96,44 @@ class UserWordIndexTest {
         assertThat(index.match("shenzh", 3)).containsExactly("深圳")
         // 生僻读音只走「完整拼写」这条强约束
         assertThat(index.match("shenquan", 3)).containsExactly("深圳")
+    }
+
+    @Test
+    fun `完整音节不认缩写形态 完整拼音不会被用户词抢位`() {
+        val index = newIndex()
+        index.put(UserWord("传话", "chuanhhua"))
+        index.put(UserWord("说话", "shuohua"))
+        // `chu` = 传的 c + 话的 hu、`shu` = 说的 s + 话的 hu：缩写形态拼出来的短串**恰好
+        // 是一个完整音节**，而 chu / shu 本身就是 出/初/除、书/数/属 的全拼。用户打完整
+        // 拼音时不能被这种用户词顶掉第一候选（见 UserWordIndex#matchesAbbreviation）。
+        assertThat(index.match("chu", 3)).isEmpty()
+        assertThat(index.match("shu", 3)).isEmpty()
+        // 完整拼写照旧命中
+        assertThat(index.match("chuanhua", 3)).containsExactly("传话")
+        assertThat(index.match("shuohua", 3)).containsExactly("说话")
+        // 不是完整音节的缩写形态完全不受影响
+        assertThat(index.match("ch", 3)).containsExactly("传话")
+        assertThat(index.match("chh", 3)).containsExactly("传话")
+        assertThat(index.match("chuanh", 3)).containsExactly("传话")
+        assertThat(index.match("shh", 3)).containsExactly("说话")
+    }
+
+    @Test
+    fun `完整音节仍然按完整拼写命名单字词`() {
+        val index = newIndex()
+        // 编码与读音无关（学习来的短码），只有读音索引能命中它
+        index.put(UserWord("书", "s"))
+        assertThat(index.match("shu", 3)).containsExactly("书")
+        assertThat(index.match("sh", 3)).containsExactly("书")
+    }
+
+    @Test
+    fun `完整音节里的全拼容错仍然生效`() {
+        val index = newIndex()
+        // 编码故意不用 xian：只让读音索引起作用
+        index.put(UserWord("西安", "xa"))
+        // `xian` 是完整音节，但 xi + an 也是它的完整拼写（两个音节各取全拼），必须命中
+        assertThat(index.match("xian", 3)).containsExactly("西安")
     }
 
     @Test
