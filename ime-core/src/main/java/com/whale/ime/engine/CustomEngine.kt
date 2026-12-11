@@ -70,14 +70,17 @@ object CustomEngine {
     )
 
     fun predictAssociationWordsChinese(text: String): AssociationExtras {
-        val trailing = mutableListOf("，", "。")
         val leading = mutableListOf<String>()
+        // 标点联想（，，。！？）只在「刚上屏一个词」时才给：光标前已经以符号/标点结尾时
+        // （输入 ? 、， 、! 等），再挂标点候选是纯噪音，还会一直留在候选栏里点不掉。
+        val addPunctuation = StringUtils.isChineseEnd(text)
+        val trailing = if (addPunctuation) mutableListOf("，", "。") else mutableListOf<String>()
         val suffixesExclamation = setOf("啊", "呀", "呐", "啦", "噢", "哇", "吧", "呗", "了")
         val suffixesQuestion = setOf("吗", "啊", "呢", "吧", "谁", "何", "什么", "哪", "几", "多少", "怎", "难道", "岂", "不")
         val days = suffixesDays.firstOrNull{ text.endsWith(it) }
         if(days != null) leading.addAll(TimeUtils.getData(days))
-        else if(suffixesExclamation.any{ text.endsWith(it) }){ trailing.add(0, "！") }
-        else if(suffixesQuestion.any{ text.contains(it) }){ trailing.add(0, "？") }
+        else if(addPunctuation && suffixesExclamation.any{ text.endsWith(it) }){ trailing.add(0, "！") }
+        else if(addPunctuation && suffixesQuestion.any{ text.contains(it) }){ trailing.add(0, "？") }
         return AssociationExtras(leading, trailing)
     }
 
