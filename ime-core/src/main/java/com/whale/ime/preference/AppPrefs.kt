@@ -62,6 +62,10 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         // 「失效后保留到剪贴板历史」最后一次被关闭的时刻：只删这之后复制的内容，
         // 关闭开关之前已有的记录一律不追溯删除（见 ClipboardExpiry）
         val clipboardExpireKeepSince = long("clipboard_expire_keep_since", 0)
+        // 「收养」：进程被杀/冻结期间复制的内容不会进 clipboard 表，靠这一对字段记住
+        // 「第一次观察到它」的时刻，从那时起算保留时长（见 ClipboardExpiry）
+        val clipboardAdoptContent = string("clipboard_adopt_content", "")
+        val clipboardAdoptTime = long("clipboard_adopt_time", 0)
         val fullDisplayKeyboardEnable = bool("full_display_keyboard_enable", true)     //全面屏键盘优化
         val fullDisplayKeyModeLeft = string("full_display_key_mode_left", FullDisplayKeyMode.SwitchIme.name)     //全面屏键盘优化:左键盘
         val fullDisplayKeyModeRight = string("full_display_key_mode_right", FullDisplayKeyMode.Clipboard.name)     //全面屏键盘优化：右键盘

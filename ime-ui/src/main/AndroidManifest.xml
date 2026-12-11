@@ -52,6 +52,20 @@
             android:name="com.whale.ime.ui.backup.AutoBackupJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!--
+            剪贴板到期闹钟的落点：进程被冻结/回收后由 AlarmManager 拉起执行清空。
+            只声明 MY_PACKAGE_REPLACED（豁免的隐式广播）：更新会清掉已排的闹钟，
+            而系统剪贴板里的内容还在，需要这次拉起把闹钟重排上。
+            不监听 BOOT_COMPLETED——重启后系统剪贴板本来就是空的。
+        -->
+        <receiver
+            android:name="com.whale.ime.ui.clipboard.ClipboardExpiryReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

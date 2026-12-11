@@ -251,6 +251,8 @@ class ImeController(val service: ImeService) {
     // ------------------------------------------------------------------
 
     fun openClipboardPanel(mode: KeyboardMenuMode) {
+        // 打开面板前先结算一次到期内容：面板里看到的就是「现在还能粘贴」的那批
+        runCatching { ClipboardExpiry.touch() }
         val samePanel = currentKeyboardType == KeyboardManager.KeyboardType.ClipBoard && _state.value.clipboardMode == mode
         if (samePanel) {
             switchToInputKeyboard()

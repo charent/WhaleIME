@@ -14,6 +14,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import com.whale.ime.compose.HardwareCandidateView
 import com.whale.ime.compose.ImeComposeRoot
+import com.whale.ime.clipboard.ClipboardExpiry
 import com.whale.ime.emoji.WhaleEmojiCompat
 import com.whale.ime.theme.ThemeManager.OnThemeChangeListener
 import com.whale.ime.theme.ThemeManager.addOnChangedListener
@@ -154,6 +155,8 @@ class ImeService : InputMethodService() {
     }
 
     override fun onStartInputView(editorInfo: EditorInfo, restarting: Boolean) {
+        // 键盘每次弹出都是一次「进程活着」的机会：补做后台期间被冻结/回收而没做的剪贴板到期结算
+        runCatching { ClipboardExpiry.touch() }
         composeRoot?.let { root ->
             // 编辑器类型可能变了（数字框/搜索框），按当前 input 模式重算键盘类型
             KeyboardManager.instance.switchKeyboard()
@@ -172,6 +175,8 @@ class ImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        // 收起前顺手结算一次：这是进程即将转入 cached（可能被冻结）的最后时刻
+        runCatching { ClipboardExpiry.touch() }
         // 键盘收起只降到 CREATED，组合保留
         composeRoot?.imeLifecycleOwner?.hide()
         SmartSpacing.invalidate()

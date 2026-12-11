@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import com.whale.ime.clipboard.ClipboardExpiry
 import com.whale.ime.compose.settings.SettingsDest
 import com.whale.ime.compose.settings.SettingsNavHost
 import com.whale.ime.compose.settings.SettingsTheme
@@ -53,6 +54,15 @@ open class SettingsActivity : ComponentActivity() {
         if (privacySure && SetupActivity.shouldShowUp() && savedInstanceState == null) {
             startActivity<SetupActivity>()
         }
+    }
+
+    /**
+     * 每次回到设置页都补一次剪贴板到期结算：设置页是用户改完「自动失效」时长后
+     * 最可能马上回来看效果的地方，而这段时间键盘进程可能刚被冻结过。
+     */
+    override fun onResume() {
+        super.onResume()
+        runCatching { ClipboardExpiry.touch() }
     }
 
     override fun onStop() {
