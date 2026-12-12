@@ -58,5 +58,14 @@ object DictDataVersion {
     //           ZX/CV/BN/M）。与九键共用 pinyin.table.bin，但拼写集合是 14 键键码
     //           （大写，各键首字母），由 precompile-dict.ps1 单独编出 t14_pinyin.prism.bin。
     //           schema 的 derive 段与 Kotlin 侧 T14KeyMap 均由 gen-t14-algebra.py 生成。
-    const val CURRENT_RIME_DICT_DATA_VERSIOM = 202611211200
+    // 202612121700：加回白霜的两张字表，修「生僻字/方言字打不出来」。此前只编 8105
+    //           （通用规范汉字表），41448 大字表（Unihan kMandarin + 汉典读音）与
+    //           GB18030-2022 补充字表（去掉前两表已有字，含扩展 B）被刻意排除，
+    //           于是 喺/嘅/嚟/咗/嘢/哋/佢/囍/龘/覅/嫑/烎 这类字在 xi、ge、lei 等音节下
+    //           一个候选都没有（喺 xi 权重 3、囍 xi 权重 4，都在 41448 里）。
+    //           import 顺序 8105 → 41448 → GB18030-2022 → 词库：靠前表的权重生效，
+    //           生僻字权重只有 0~4，天然排在常用字之后（xi 下约第 80~90 名，不再抢首选）。
+    //           代价：字表多 43326 + 56451 条，pinyin.table.bin 59.6MB -> 60.5MB；
+    //           pinyin / t9_pinyin / t14_pinyin 三份 prism 重编（音节集合变宽）。
+    const val CURRENT_RIME_DICT_DATA_VERSIOM = 202612121700
 }

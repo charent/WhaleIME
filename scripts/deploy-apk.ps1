@@ -51,10 +51,36 @@ if (-not $ApkPath -and -not $NoBuild) {
     Push-Location $Repo
     try {
         & $Gradlew '--console=plain' ':app:assembleDebug'
+        if ($LASTEXITCODE -ne 0) {
+            # 原生构建（ime-native/.cxx）被上一次中断的构建写脏时，ninja 会在几秒内直接
+            # 报 "C++ build system [build] failed"，重跑也复现。这里清掉 CMake 增量状态
+            # 再重试一次（手写引擎全量重编约 20 秒），省掉让用户手工删目录。
+            # 另一个常见原因是 Android Studio 的 Build 与脚本同时写同一个目录 —— 那属于
+            # 并发冲突，清缓存也救不了，所以把这条提示一起打出来。
+            Info '编译失败，清理原生构建缓存后重试一次 ...'
+            Info '（若仍失败：确认没有 Android Studio Build / 另一个 gradlew 正在同时运行）'
+            # 两级缓存都要清：只删 .cxx 时 AGP 还会拿 build/intermediates/cxx 里的
+            # configure 指纹去比对新目录，cmake 有时直接以 exit 5 收场。
+            foreach ($rel in @('ime-native\.cxx', 'ime-native\build\intermediates\cxx')) {
+                $cacheDir = Join-Path $Repo $rel
+                if (-not (Test-Path -LiteralPath $cacheDir)) { continue }
+                Remove-Item -Recurse -Force -LiteralPath $cacheDir -ErrorAction SilentlyContinue
+                # Windows 的目录删除会滞后返回：句柄没关干净时目录仍然在，紧接着重建
+                # 同一个路径会拿到 ERROR_ACCESS_DENIED（表现为 cmake 无输出地 exit 5），
+                # 所以等到目录真正消失再继续。
+                for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $cacheDir); $i++) {
+                    Start-Sleep -Milliseconds 250
+                    Remove-Item -Recurse -Force -LiteralPath $cacheDir -ErrorAction SilentlyContinue
+                }
+                if (Test-Path -LiteralPath $cacheDir) { Info "未能完全删除 $rel（被其它进程占用？）" }
+                else { Info "已清理 $rel" }
+            }
+            & $Gradlew '--console=plain' ':app:assembleDebug'
+        }
     } finally {
         Pop-Location
     }
-    if ($LASTEXITCODE -ne 0) { Die 'Gradle 编译失败（上方为 Gradle 输出）' }
+    if ($LASTEXITCODE -ne 0) { Die 'Gradle 编译失败（上方为 Gradle 输出）；清理原生缓存后仍失败时，先执行 ./gradlew --stop 再重跑' }
     Ok '编译完成'
 }
 

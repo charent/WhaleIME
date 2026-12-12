@@ -21,8 +21,9 @@
                                                  与 english 方案共用）
 
     词库源不入库（约 600MB），默认从 docs\prototype\rime-frost 读取（gaboolic/rime-frost，
-    白霜拼音），可用 -DictSource 指向别处。中文核心表 + 细胞词库走 import_tables，英文
-    en/en_ext 汇成 name: english 后一并编译。
+    白霜拼音），可用 -DictSource 指向别处。中文按「8105 字表 → 41448 大字表 →
+    GB18030-2022 补充字表 → 核心词库 → 细胞词库」的顺序走 import_tables（靠前表的权重
+    生效，生僻字因此天然殿后但可打），英文 en/en_ext 汇成 name: english 后一并编译。
 
     大小写不敏感检索：码表词典的 prism 拼写就是 code 原文（speller.algebra 对
     table_translator 无效，实测加 xlit 不派生任何拼写），所以生成英文词典源时给每条
@@ -52,7 +53,7 @@
 
 .PARAMETER WithCells
     追加白霜 cn_dicts_cell\*（23 个垂直细胞词库）。默认开启：实测对日常词 top1/top5
-    零影响，只补长尾；代价是 pinyin.table.bin 18.1MB -> 59.6MB。想瘦身用 -WithCells:$false。
+    零影响，只补长尾；代价是 pinyin.table.bin 约 19MB -> 60MB。想瘦身用 -WithCells:$false。
 
 .PARAMETER CellOnly
     只启用指定细胞词库（表名，不含 .dict.yaml），给定时覆盖 -WithCells 的全量行为。
@@ -85,10 +86,14 @@ $FrostEnDicts = Join-Path $DictSource 'en_dicts'
 $Staging = Join-Path $WorkDir 'staging'
 $LogFile = Join-Path $WorkDir 'precompile.log'
 
-# 核心表：real 词频的 5 张。白霜的 tencent（大词库，权重不可比）、41448（无权重，永远殿后）、
-# GB18030-2022（全字符集）不引入 —— 只增加体积不提升排序。
+# 核心表：字表 3 张 + 词表 4 张。
+# - 8105（通用规范汉字表，字频真实）必须排最前：表内重复时靠前表的权重生效；
+# - 41448（大字表，Unihan kMandarin + 汉典读音）与 GB18030-2022（去掉前两表已有字的
+#   补充字表）权重只有 0~4，天然排在常用字之后，但让「喺/囍/嘅/嚟/咗/嘢」这类方言字、
+#   异体字、生僻字能被打出来（此前只编 8105，这些字全缺，见 DictDataVersion 202612121644）。
+# tencent（大词库，权重是占位值）仍不引入：只增加体积、且跨表词频不可比。
 # cn_dicts_cell\* 由 -WithCells（默认开）单独控制，见下方 staging 组装。
-$DictTables = '8105', 'base', 'ext', 'others', 'corrections'
+$DictTables = '8105', '41448', 'GB18030-2022', 'base', 'ext', 'others', 'corrections'
 
 if (-not (Test-Path (Join-Path $FrostCnDicts 'base.dict.yaml'))) {
   throw "缺少词库源 $FrostCnDicts（先 clone gaboolic/rime-frost，或用 -DictSource 指定根目录）"
@@ -161,8 +166,8 @@ Copy-Item (Join-Path $AssetsRime 'pinyin.schema.yaml') $Staging -Force
 Copy-Item (Join-Path $AssetsRime 't9_pinyin.schema.yaml') $Staging -Force
 Copy-Item (Join-Path $AssetsRime 't14_pinyin.schema.yaml') $Staging -Force
 
-# 白霜中文词库：核心表 + （默认）细胞词库，import_tables 走 rime 原生编译。未拷入的表
-# （tencent / 41448 / GB18030-2022）既不参与编译也不占推送体积。
+# 白霜中文词库：字表 + 核心词表 + （默认）细胞词库，import_tables 走 rime 原生编译。
+# 未拷入的只有 tencent（大词库，权重是占位值），既不参与编译也不占推送体积。
 New-Item -ItemType Directory -Force -Path "$Staging\cn_dicts" | Out-Null
 foreach ($t in $DictTables) {
   $src = Join-Path $FrostCnDicts "$t.dict.yaml"
@@ -275,6 +280,8 @@ Copy-Item (Join-Path $AssetsRime 'english.schema.yaml') $Staging -Force
 
 $importLines = @(
   '  - cn_dicts/8105        # 通用规范汉字表（字频真实）'
+  '  - cn_dicts/41448       # 大字表（方言字/异体字/生僻字，权重 0~4 天然殿后）'
+  '  - cn_dicts/GB18030-2022 # GB18030 全字符集补充（去掉前两表已有字，含扩展 B）'
   '  - cn_dicts/base        # 基础词库（36.6 万条，真实词频）'
   '  - cn_dicts/ext         # 扩展词库（23.6 万条，真实词频，白霜重算过）'
   '  - cn_dicts/others      # 杂项'
@@ -291,7 +298,7 @@ if ($UseCells) {
   '# 由 scripts/precompile-dict.ps1 生成：rime-frost（白霜拼音）汇总表'
   '---'
   'name: pinyin'
-  "version: `"2026.11.07`""
+  "version: `"2026.12.12`""
   'sort: by_weight'
   'use_preset_vocabulary: false'
   'import_tables:'
