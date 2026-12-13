@@ -72,8 +72,11 @@ android {
             def keystorePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: keystoreProperties.getProperty('storePassword')
             def keyAliasName = System.getenv("RELEASE_KEY_ALIAS") ?: keystoreProperties.getProperty('keyAlias')
             def keyPasswordValue = System.getenv("RELEASE_KEY_PASSWORD") ?: keystoreProperties.getProperty('keyPassword')
-            def keystoreFile = rootProject.file(keystoreFilePath)
-            if (keystoreFile.exists() && keystorePassword && keyAliasName && keyPasswordValue) {
+            // keystoreFilePath 在既没有环境变量也没有 keystore.properties 时为 null（CI 的单测步骤、
+            // fork 提交都是这种情形）。rootProject.file(null) 会直接抛 "path may not be null"，
+            // 让整个 :app 在配置阶段就失败，违反「缺密钥时不报错、只产出未签名 APK」的约定。
+            def keystoreFile = keystoreFilePath ? rootProject.file(keystoreFilePath) : null
+            if (keystoreFile?.exists() && keystorePassword && keyAliasName && keyPasswordValue) {
                 storeFile keystoreFile
                 storeType "PKCS12"
                 storePassword keystorePassword
