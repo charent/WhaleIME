@@ -224,6 +224,21 @@ object KeyPreset {
         KeyEvent.KEYCODE_AT to arrayOf("@"),
     )
 
+    /**
+     * 数字盘上按「字符」上屏的键：0~9 与 @（返回要上屏的文本），其余返回 null。
+     *
+     * 这些键不交给宿主按物理键翻译：宿主的 keycode→字符 转换并不可靠（荣耀备忘录把
+     * `KEYCODE_8` 上屏成了空格，编辑框里只剩 0x20），所以走
+     * `ImeService.sendCombinationKeyEvents` 的数字/符号键会直接 `commitText`。
+     * 退格 / 方向 / 回车 / 空格 是真正的功能键，仍按物理键语义交给宿主。
+     */
+    fun printableTextOf(keyCode: Int): String? = when (keyCode) {
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ->
+            ('0'.code + (keyCode - KeyEvent.KEYCODE_0)).toChar().toString()
+        KeyEvent.KEYCODE_AT -> "@"
+        else -> null
+    }
+
     val t9NumberKeyPreset: Map<Int, Array<String>> = hashMapOf(
         KeyEvent.KEYCODE_0 to arrayOf("0"),
         KeyEvent.KEYCODE_1 to arrayOf("1"),

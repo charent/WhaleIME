@@ -22,6 +22,7 @@ import com.whale.ime.theme.ThemeManager.onSystemDarkModeChange
 import com.whale.ime.theme.ThemeManager.removeOnChangedListener
 import com.whale.ime.keyboard.state.KeyboardManager
 import com.whale.ime.editor.EnterKeyPolicy
+import com.whale.ime.keyboard.layout.KeyPreset
 import com.whale.ime.keyboard.layout.InputModeSwitcher
 import com.whale.ime.preference.AppPrefs.Companion.getInstance
 import com.whale.ime.preference.ManagedPreference
@@ -433,10 +434,17 @@ class ImeService : InputMethodService() {
         ctrl: Boolean = false,
         shift: Boolean = false,
     ) {
-        // 数字键是按物理键语义上屏的（不经过 commitText），混输的空格只能在这里补：
-        // 数字键盘的 0~9 走的就是这条路，漏了它「中文 → 数字」就不会补空格
-        val digitCommit =
-            if (!alt && !ctrl && !shift) prepareDigitKeyCommit(keyEventCode) else null
+        // 数字盘的 0~9 与 @ 直接按文本上屏，不再把「物理键」交给宿主翻译：
+        // 宿主的 keycode→字符 转换并不可靠（荣耀备忘录把 KEYCODE_8 上屏成了空格 0x20，
+        // 同一个键在别的 App 正常），而 commitText 正是 26 键上滑数字、候选上屏走的
+        // 同一条通路。中数混输的空格也由 commitText 里的 decorateForCommit 一并处理，
+        // 这里不要再单独补一次 —— 补在按键之前，宿主一旦吞掉那个按键，留下的就是一个空格。
+        if (!alt && !ctrl && !shift) {
+            KeyPreset.printableTextOf(keyEventCode)?.let {
+                commitText(it)
+                return
+            }
+        }
         var metaState = 0
         if (alt) metaState = KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
         if (ctrl) metaState = metaState or KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
@@ -450,21 +458,6 @@ class ImeService : InputMethodService() {
         if (shift) sendUpKeyEvent(eventTime, KeyEvent.KEYCODE_SHIFT_LEFT)
         if (ctrl) sendUpKeyEvent(eventTime, KeyEvent.KEYCODE_CTRL_LEFT)
         if (alt) sendUpKeyEvent(eventTime, KeyEvent.KEYCODE_ALT_LEFT)
-        // 按键本身由宿主插入，判定缓存直接按「数字已上屏」推进，紧随其后的中文才知道要补空格
-        if (digitCommit != null) SmartSpacing.onCommit(digitCommit, digitCommit, 0)
-    }
-
-    /**
-     * 数字键上屏前按混输规则补一个空格。
-     *
-     * @return 这次按键实际写进编辑框的文本（可能带补出来的空格）；非数字键返回 null
-     */
-    private fun prepareDigitKeyCommit(keyCode: Int): String? {
-        if (keyCode !in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) return null
-        val digit = ('0'.code + (keyCode - KeyEvent.KEYCODE_0)).toChar()
-        if (!needsSpaceBefore(prevSnapshot(), digit.code)) return digit.toString()
-        currentInputConnection.commitText(" ", 1)
-        return " $digit"
     }
 
     fun sendDownKeyEvent(eventTime: Long, keyEventCode: Int, metaState: Int = 0) {
@@ -482,7 +475,8 @@ class ImeService : InputMethodService() {
     }
 
     fun sendUpKeyEvent(eventTime: Long, keyEventCode: Int, metaState: Int = 0) {
-        currentInputConnection.sendKeyEvent(
+        // 与 sendDownKeyEvent 一样容忍连接已断开：抬起事件赶在会话结束时也会走到这里
+        currentInputConnection?.sendKeyEvent(
             KeyEvent(
                 eventTime, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, keyEventCode, 0, metaState,
                 KeyCharacterMap.VIRTUAL_KEYBOARD, keyEventCode,
