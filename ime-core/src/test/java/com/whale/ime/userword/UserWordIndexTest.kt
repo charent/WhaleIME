@@ -12,7 +12,8 @@ import org.junit.Test
  * - 生僻读音只允许完整拼写、不允许缩写 → `shu` 不命中「深圳」；
  * - 原样编码优先于读音缩写，且不重复；
  * - `enabled = false` 的词不进任何索引；
- * - 联想按词文本最长后缀优先，单字最后兜底。
+ * - 联想按词文本最长后缀优先，单字最后兜底；
+ * - 联想支持多字词从任意位置继续（上屏「肥」能联想「大肥鱼」的「鱼」）。
  *
  * 读音用注入的假表（生产实现读 `assets/pinyindb`，需要 AssetManager），
  * 所以这个文件是纯 JVM 测试，不依赖 Robolectric。
@@ -228,6 +229,36 @@ class UserWordIndexTest {
         val index = newIndex()
         index.put(UserWord("深圳", "shenzhen"))
         assertThat(index.associate("深", 3)).containsExactly("圳")
+    }
+
+    @Test
+    fun `联想支持从多字词的任意位置继续`() {
+        val index = newIndex()
+        index.put(UserWord("大肥鱼", "dafeiyu"))
+        assertThat(index.associate("大", 3)).containsExactly("肥鱼")
+        assertThat(index.associate("肥", 3)).containsExactly("鱼")
+        assertThat(index.associate("大肥", 3)).containsExactly("鱼")
+        assertThat(index.associate("我吃大肥", 3)).containsExactly("鱼")
+        // 命中词尾时没有续写可给
+        assertThat(index.associate("鱼", 3)).isEmpty()
+        assertThat(index.associate("肥鱼", 3)).isEmpty()
+    }
+
+    @Test
+    fun `词内联想同样按最长后缀优先`() {
+        val index = newIndex()
+        index.put(UserWord("大肥鱼", "dafeiyu"))
+        index.put(UserWord("肥肉", "feirou"))
+        // 「大肥」应命中「大肥鱼」的词内位置给出「鱼」，不再落到单字「肥」
+        assertThat(index.associate("大肥", 3)).containsExactly("鱼")
+    }
+
+    @Test
+    fun `同一联想键下词首与词内命中都参与排序`() {
+        val index = newIndex()
+        index.put(UserWord("大肥鱼", "dafeiyu", weight = 1))
+        index.put(UserWord("肥肉", "feirou", weight = 9))
+        assertThat(index.associate("肥", 3)).containsExactly("肉", "鱼").inOrder()
     }
 
     @Test

@@ -8,7 +8,6 @@ import com.whale.ime.vendor.pinyin4j.format.HanyuPinyinOutputFormat
 import com.whale.ime.vendor.pinyin4j.format.HanyuPinyinToneType
 import com.whale.ime.vendor.pinyin4j.format.HanyuPinyinVCharType
 import java.util.Locale
-import java.util.TreeMap
 
 /** 同一编码下最多保留的词条数 */
 private const val MAX_PER_CODE = 8
@@ -46,7 +45,8 @@ private val PINYIN_FORMAT = HanyuPinyinOutputFormat().apply {
  *   只认其中一串就会漏（见 [SyllableForm]、[matchesAbbreviation]）；但**整串输入本身是一个完整
  *   音节**（`chu` / `shu`）时只认完整拼写 —— 否则 `c`+`hu`、`s`+`hu` 拼出的短串会和「出/书」
  *   这类完整拼音撞车，抢走它们的候选首位；
- * - [wordIndex]（词文本 -> 词）：上屏后的联想，与「当时按了哪串键」无关。
+ * - [charIndex]（词文本里出现过的字符 -> 词）：上屏后的联想，与「当时按了哪串键」无关，
+ *   并且允许从多字词的**任意位置**继续联想（上屏「肥」可以联想「大肥鱼」后面的「鱼」）。
  *
  * 线程安全由调用方（[UserWordManager]）的锁保证，本类不加锁。
  *
@@ -65,11 +65,12 @@ internal class UserWordIndex(
     private val abbrevIndex = HashMap<Char, MutableList<WordForm>>()
 
     /**
-     * 词文本（有序）-> 词条。上屏后的联想按「词本身以已上屏文本结尾那段为前缀」匹配，
-     * 与「当时按了哪串键」无关（九键 / 双拼 / 简拼上屏的内容都应当能联想）。
-     * 用 TreeMap 是为了前缀区间查询：`tailMap(prefix)` 迭代到不再 startsWith 即停。
+     * 字符 -> 包含该字符的词条。上屏后的联想允许从词文本的任意位置开始（例如词库有
+     * 「大肥鱼」，上屏「肥」要能给出「鱼」），不能只按词首前缀索引；先按联想键的首字粗筛，
+     * 再用 `indexOf` 校验完整前缀并截取后续内容。同一个词里重复出现的字只挂一次。
+     * 用 Map 而不是 TreeMap：这里只需要按首字拿到候选桶，精确前缀校验交给字符串本身。
      */
-    private val wordIndex = TreeMap<String, MutableList<UserWord>>()
+    private val charIndex = HashMap<Char, MutableList<UserWord>>()
 
     /** 单字读音缓存：同一个字会在上万条词里反复出现，读音源只该查一次 */
     private val charPinyinCache = HashMap<Char, List<String>>()
@@ -114,7 +115,7 @@ internal class UserWordIndex(
     fun clear() {
         index.clear()
         abbrevIndex.clear()
-        wordIndex.clear()
+        charIndex.clear()
         charPinyinCache.clear()
     }
 
@@ -202,14 +203,15 @@ internal class UserWordIndex(
     /**
      * 由「已上屏文本」联想用户词库里的续写。
      *
-     * 例：词库里有「触发频率」，已上屏「触发」→ 返回「频率」。
+     * 例：词库里有「触发频率」，已上屏「触发」→ 返回「频率」；词库里有「大肥鱼」，
+     * 已上屏「大」→ 返回「肥鱼」，已上屏「肥」→ 返回「鱼」。
      *
      * 匹配口径是**词文本**而不是编码：上屏后光标前的文字与当时怎么打无关（九键、双拼、
      * 全拼、简拼都可能），只有词本身才是稳定信号。取文本最后一段连续汉字，从最长的
-     * 后缀开始试，第一个能命中某条词条前缀的后缀即视为词边界（「我今天触发」先试
+     * 后缀开始试，第一个能命中某条词条**任意位置**的后缀即视为词边界（「我今天触发」先试
      * 「我今天触发」，再试「今天触发」，最后「触发」命中），更短的后缀属于更靠前的
-     * 文字，不再往下拆。单字后缀只在前面的多字后缀全部落空时才参与（上屏「深」联想
-     * 「圳」），因此「触发」不会顺势被拆成「发」去命中一堆无关词。
+     * 文字，不再往下拆。命中位置之后的词尾才是续写（「大肥鱼」命中词中的「肥」给「鱼」，
+     * 命中词尾时没有续写可给）；同一前缀下按词条自身的权重/命中次数排。
      *
      * @param text 光标前的已上屏文本（可以带上更早的内容，函数只认末尾的中文段）
      */
@@ -220,11 +222,13 @@ internal class UserWordIndex(
         // 最长后缀优先：start 越小后缀越长
         for (start in 0..tail.length - MIN_ASSOCIATE_KEY_LENGTH) {
             val prefix = tail.substring(start)
+            val candidates = charIndex[prefix[0]] ?: continue
             val matched = ArrayList<UserWord>(4)
-            for (entry in wordIndex.tailMap(prefix, true).entries) {
-                val word = entry.key
-                if (!word.startsWith(prefix)) break
-                if (word.length > prefix.length) matched.addAll(entry.value)
+            for (entry in candidates) {
+                val pos = entry.word.indexOf(prefix)
+                if (pos < 0) continue
+                if (pos + prefix.length >= entry.word.length) continue
+                matched.add(entry)
             }
             if (matched.isEmpty()) continue
             // 同一前缀下可能有多个词命中，按词条自身的权重/命中次数排
@@ -232,7 +236,9 @@ internal class UserWordIndex(
             val result = LinkedHashSet<String>(limit * 2)
             for (word in matched) {
                 if (result.size >= limit) break
-                val suffix = word.word.substring(prefix.length)
+                val pos = word.word.indexOf(prefix)
+                if (pos < 0) continue
+                val suffix = word.word.substring(pos + prefix.length)
                 if (suffix.isNotEmpty()) result.add(suffix)
             }
             if (result.isNotEmpty()) return result.toList()
@@ -262,13 +268,22 @@ internal class UserWordIndex(
     private fun indexWord(word: UserWord) {
         removeWord(word)
         if (!word.enabled || word.word.isEmpty()) return
-        wordIndex.getOrPut(word.word) { mutableListOf() }.add(word)
+        // 同一个字在一个词里只挂一次（「哈哈」不该在「哈」桶里出现两遍）
+        val seen = HashSet<Char>(word.word.length)
+        for (c in word.word) {
+            if (!seen.add(c)) continue
+            charIndex.getOrPut(c) { mutableListOf() }.add(word)
+        }
     }
 
     private fun removeWord(word: UserWord) {
-        val list = wordIndex[word.word] ?: return
-        list.removeAll { it.code == word.code }
-        if (list.isEmpty()) wordIndex.remove(word.word)
+        val seen = HashSet<Char>(word.word.length)
+        for (c in word.word) {
+            if (!seen.add(c)) continue
+            val list = charIndex[c] ?: continue
+            list.removeAll { it.word == word.word && it.code == word.code }
+            if (list.isEmpty()) charIndex.remove(c)
+        }
     }
 
     // ---------------------------------------------------------------- 读音形态
