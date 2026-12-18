@@ -50,15 +50,28 @@ import com.whale.ime.ui.R
 import com.whale.ime.compose.settings.SettingsDest
 import com.whale.ime.compose.settings.rememberPreferenceValue
 import com.whale.ime.compose.settings.string
+import com.whale.ime.compose.settings.ui.SettingSliderRow
 import com.whale.ime.compose.settings.ui.SettingSwitchRow
 import com.whale.ime.compose.settings.ui.SettingsDims
 import com.whale.ime.compose.settings.ui.SettingsGroup
 import com.whale.ime.compose.settings.ui.SettingsScaffold
 import com.whale.ime.preference.AppPrefs
+import com.whale.ime.preference.USER_DICT_LEARN_DAYS_MAX
+import com.whale.ime.preference.USER_DICT_LEARN_DAYS_MIN
+import com.whale.ime.preference.USER_DICT_LEARN_HITS_MAX
+import com.whale.ime.preference.USER_DICT_LEARN_HITS_MIN
+import com.whale.ime.preference.USER_DICT_LEARN_MAX_WORDS_MAX
+import com.whale.ime.preference.USER_DICT_LEARN_MAX_WORDS_MIN
+import com.whale.ime.preference.USER_DICT_LEARN_MAX_WORDS_STEP
+import com.whale.ime.storage.entity.StagedWord
 import com.whale.ime.storage.entity.UserWord
 import com.whale.ime.vendor.pinyin4j.PinyinHelper
+import com.whale.ime.userword.NormalWordLearningManager
 import com.whale.ime.userword.UserWordManager
 import com.whale.ime.userword.UserWordCodec
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -81,18 +94,28 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val inputPrefs = remember { AppPrefs.getInstance().input }
+    val enableDict = rememberPreferenceValue(inputPrefs.userDictEnable)
+    val autoLearn = rememberPreferenceValue(inputPrefs.userDictAutoLearn)
+    val normalLearn = rememberPreferenceValue(inputPrefs.userDictNormalLearn)
+    val windowDays = rememberPreferenceValue(inputPrefs.userDictLearnWindowDays)
+    val promoteHits = rememberPreferenceValue(inputPrefs.userDictLearnPromoteHits)
+    val maxWords = rememberPreferenceValue(inputPrefs.userDictLearnMaxWords)
 
     var keyword by remember { mutableStateOf("") }
     var source by remember { mutableIntStateOf(FILTER_ALL) }
     var items by remember { mutableStateOf<List<UserWord>>(emptyList()) }
+    var stagedItems by remember { mutableStateOf<List<StagedWord>>(emptyList()) }
     var total by remember { mutableIntStateOf(0) }
     var pageIndex by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var generation by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<UserWord?>(null) }
+    var editingStaged by remember { mutableStateOf<StagedWord?>(null) }
     var showEditor by remember { mutableStateOf(false) }
-    var pendingClear by remember { mutableStateOf<Boolean?>(null) } // true=仅学习词
+    var showStagedDialog by remember { mutableStateOf(false) }
+    var pendingClear by remember { mutableStateOf<Int?>(null) }
 
     val pageCount = ((total + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
 
@@ -104,18 +127,36 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
         generation++
         val gen = generation
         loading = true
+        val currentSource = source
+        val currentKeyword = keyword
         scope.launch {
-            val count = withContext(Dispatchers.IO) { UserWordManager.count(keyword, source) }
+            val count = withContext(Dispatchers.IO) {
+                if (currentSource == FILTER_STAGED) {
+                    NormalWordLearningManager.stageCount(currentKeyword)
+                } else {
+                    UserWordManager.count(currentKeyword, currentSource)
+                }
+            }
             val lastPage = if (count <= 0) 0 else (count - 1) / PAGE_SIZE
             val safePage = target.coerceIn(0, lastPage)
+            val offset = safePage * PAGE_SIZE
             val page = withContext(Dispatchers.IO) {
-                UserWordManager.page(keyword, source, PAGE_SIZE, safePage * PAGE_SIZE)
+                if (currentSource == FILTER_STAGED) emptyList()
+                else UserWordManager.page(currentKeyword, currentSource, PAGE_SIZE, offset)
+            }
+            val stagedPage = withContext(Dispatchers.IO) {
+                if (currentSource == FILTER_STAGED) {
+                    NormalWordLearningManager.stagePage(currentKeyword, PAGE_SIZE, offset)
+                } else {
+                    emptyList()
+                }
             }
             if (gen != generation) return@launch
             val pageChanged = safePage != pageIndex
             total = count
             pageIndex = safePage
             items = page
+            stagedItems = stagedPage
             loading = false
             if (scrollToTop || pageChanged) listState.scrollToItem(0)
         }
@@ -159,7 +200,14 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
                         text = { Text(string(R.string.user_dict_clear_learned)) },
                         onClick = {
                             menuOpen = false
-                            pendingClear = true
+                            pendingClear = CLEAR_LEARNED
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(string(R.string.user_dict_clear_staged)) },
+                        onClick = {
+                            menuOpen = false
+                            pendingClear = CLEAR_STAGED
                         },
                     )
                     DropdownMenuItem(
@@ -171,7 +219,7 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
                         },
                         onClick = {
                             menuOpen = false
-                            pendingClear = false
+                            pendingClear = CLEAR_ALL
                         },
                     )
                 }
@@ -190,14 +238,11 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
     ) {
         // 词库的开关就放在词库页：输入页不再重复一份入口和一套开关
         item {
-            val inputPrefs = remember { AppPrefs.getInstance().input }
-            val enable = rememberPreferenceValue(inputPrefs.userDictEnable)
-            val autoLearn = rememberPreferenceValue(inputPrefs.userDictAutoLearn)
             SettingsGroup {
                 SettingSwitchRow(
                     title = string(R.string.user_dict_enable),
                     summary = string(R.string.user_dict_enable_summary),
-                    checked = enable,
+                    checked = enableDict,
                     onCheckedChange = { inputPrefs.userDictEnable.setValue(it) },
                 )
                 SettingSwitchRow(
@@ -205,6 +250,47 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
                     summary = string(R.string.user_dict_auto_learn_summary),
                     checked = autoLearn,
                     onCheckedChange = { inputPrefs.userDictAutoLearn.setValue(it) },
+                )
+                SettingSwitchRow(
+                    title = string(R.string.user_dict_normal_learn),
+                    summary = string(R.string.user_dict_normal_learn_summary),
+                    checked = normalLearn,
+                    enabled = enableDict,
+                    onCheckedChange = { inputPrefs.userDictNormalLearn.setValue(it) },
+                )
+                val tuningEnabled = enableDict && normalLearn
+                SettingSliderRow(
+                    title = string(R.string.user_dict_learn_window_days),
+                    summary = string(R.string.user_dict_learn_window_days_summary),
+                    value = windowDays,
+                    min = USER_DICT_LEARN_DAYS_MIN,
+                    max = USER_DICT_LEARN_DAYS_MAX,
+                    step = 1,
+                    unit = "天",
+                    enabled = tuningEnabled,
+                    onValueChange = { inputPrefs.userDictLearnWindowDays.setValue(it) },
+                )
+                SettingSliderRow(
+                    title = string(R.string.user_dict_learn_promote_hits),
+                    summary = string(R.string.user_dict_learn_promote_hits_summary),
+                    value = promoteHits,
+                    min = USER_DICT_LEARN_HITS_MIN,
+                    max = USER_DICT_LEARN_HITS_MAX,
+                    step = 1,
+                    unit = "次",
+                    enabled = tuningEnabled,
+                    onValueChange = { inputPrefs.userDictLearnPromoteHits.setValue(it) },
+                )
+                SettingSliderRow(
+                    title = string(R.string.user_dict_learn_max_words),
+                    summary = string(R.string.user_dict_learn_max_words_summary),
+                    value = maxWords,
+                    min = USER_DICT_LEARN_MAX_WORDS_MIN,
+                    max = USER_DICT_LEARN_MAX_WORDS_MAX,
+                    step = USER_DICT_LEARN_MAX_WORDS_STEP,
+                    unit = "条",
+                    enabled = tuningEnabled,
+                    onValueChange = { inputPrefs.userDictLearnMaxWords.setValue(it) },
                 )
             }
         }
@@ -233,6 +319,7 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
                     R.string.user_dict_filter_all to FILTER_ALL,
                     R.string.user_dict_filter_manual to UserWord.SOURCE_MANUAL,
                     R.string.user_dict_filter_learned to UserWord.SOURCE_LEARNED,
+                    R.string.user_dict_filter_staged to FILTER_STAGED,
                 ).forEach { (label, value) ->
                     val selected = source == value
                     Box(
@@ -257,7 +344,8 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
             }
         }
 
-        if (items.isEmpty()) {
+        val isEmptyList = if (source == FILTER_STAGED) stagedItems.isEmpty() else items.isEmpty()
+        if (isEmptyList) {
             item {
                 Box(
                     modifier = Modifier
@@ -270,10 +358,12 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
                     } else {
                         Text(
                             text = string(
-                                if (keyword.isEmpty() && source == FILTER_ALL) {
-                                    R.string.user_dict_empty
-                                } else {
-                                    R.string.user_dict_no_match
+                                when {
+                                    keyword.isEmpty() && source == FILTER_ALL ->
+                                        R.string.user_dict_empty
+                                    keyword.isEmpty() && source == FILTER_STAGED ->
+                                        R.string.user_dict_staged_empty
+                                    else -> R.string.user_dict_no_match
                                 }
                             ),
                             fontSize = 13.sp,
@@ -281,6 +371,17 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
                         )
                     }
                 }
+            }
+        } else if (source == FILTER_STAGED) {
+            items(stagedItems, key = { it.word }) { staged ->
+                StagedWordRow(
+                    entry = staged,
+                    promoteHits = promoteHits,
+                    onClick = {
+                        editingStaged = staged
+                        showStagedDialog = true
+                    },
+                )
             }
         } else {
             items(items, key = { "${it.word}|${it.code}" }) { word ->
@@ -303,15 +404,46 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
         )
     }
 
-    pendingClear?.let { learnedOnly ->
+    if (showStagedDialog) {
+        editingStaged?.let { staged ->
+            StagedWordDialog(
+                entry = staged,
+                promoteHits = promoteHits,
+                onDismiss = { showStagedDialog = false },
+                onPromote = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            NormalWordLearningManager.promoteNow(staged.word)
+                        }
+                        showStagedDialog = false
+                        load(0, scrollToTop = true)
+                    }
+                },
+                onDelete = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            NormalWordLearningManager.deleteStaged(staged.word)
+                        }
+                        showStagedDialog = false
+                        load(pageIndex, scrollToTop = false)
+                    }
+                },
+            )
+        }
+    }
+
+    pendingClear?.let { mode ->
         AlertDialog(
             onDismissRequest = { pendingClear = null },
             title = { Text(string(R.string.user_dict)) },
             text = {
                 Text(
                     string(
-                        if (learnedOnly) R.string.user_dict_clear_learned_confirm
-                        else R.string.user_dict_clear_all_confirm
+                        when (mode) {
+                            CLEAR_LEARNED -> R.string.user_dict_clear_learned_confirm
+                            CLEAR_STAGED -> R.string.user_dict_clear_staged_confirm
+                            else -> R.string.user_dict_clear_all_confirm_staged
+                        }
                     )
                 )
             },
@@ -320,8 +452,14 @@ fun UserDictScreen(onBack: () -> Unit, onBackup: () -> Unit) {
                     pendingClear = null
                     scope.launch {
                         withContext(Dispatchers.IO) {
-                            if (learnedOnly) UserWordManager.clearLearned()
-                            else UserWordManager.clearAll()
+                            when (mode) {
+                                CLEAR_LEARNED -> UserWordManager.clearLearned()
+                                CLEAR_STAGED -> NormalWordLearningManager.clearStaged()
+                                else -> {
+                                    UserWordManager.clearAll()
+                                    NormalWordLearningManager.clearStaged()
+                                }
+                            }
                         }
                         load(0, scrollToTop = true)
                     }
@@ -396,6 +534,109 @@ private fun UserDictPager(
         }
     }
 }
+
+/** 待学习缓存行：词 + 编码 + 窗口内命中进度 + 最近命中时间 */
+@Composable
+private fun StagedWordRow(
+    entry: StagedWord,
+    promoteHits: Int,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = entry.word,
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = entry.code,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = string(R.string.user_dict_staged_hits)
+                    .format(entry.hits.coerceAtMost(promoteHits), promoteHits),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "${string(R.string.user_dict_staged_last_seen)} " +
+                formatStageTime(entry.lastSeenAt),
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+        )
+    }
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 8.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+    )
+}
+
+@Composable
+private fun StagedWordDialog(
+    entry: StagedWord,
+    promoteHits: Int,
+    onDismiss: () -> Unit,
+    onPromote: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(string(R.string.user_dict_filter_staged)) },
+        text = {
+            Column {
+                Text(
+                    text = entry.word,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${string(R.string.user_dict_code)}: ${entry.code}",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${string(R.string.user_dict_learn_promote_hits)}: " +
+                        string(R.string.user_dict_staged_hits)
+                            .format(entry.hits.coerceAtMost(promoteHits), promoteHits),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${string(R.string.user_dict_staged_last_seen)} " +
+                        formatStageTime(entry.lastSeenAt),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onPromote) { Text(string(R.string.user_dict_staged_promote)) }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDelete) { Text(string(R.string.user_dict_delete)) }
+                TextButton(onClick = onDismiss) { Text(string(R.string.cancel)) }
+            }
+        },
+    )
+}
+
+private fun formatStageTime(timeMs: Long): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timeMs))
 
 /** 词条行：词 + 编码 + 来源，点击编辑 */
 @Composable
@@ -528,6 +769,11 @@ private fun UserWordEditorDialog(
 }
 
 private const val FILTER_ALL = -1
+private const val FILTER_STAGED = -2
+
+private const val CLEAR_LEARNED = 0
+private const val CLEAR_STAGED = 1
+private const val CLEAR_ALL = 2
 
 /** 每页条数：一屏约能显示十几条，50 条足够翻两屏，又不至于把整库读进内存 */
 private const val PAGE_SIZE = 50

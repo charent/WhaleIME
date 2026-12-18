@@ -31,6 +31,8 @@ import com.whale.ime.keyboard.builder.KeyboardBuilder
 import com.whale.ime.editor.SentenceCase
 import com.whale.ime.textstyle.toTextStyle
 import com.whale.ime.editor.SmartSpacing
+import com.whale.ime.engine.RimeEngine
+import com.whale.ime.userword.NormalWordLearningManager
 import com.whale.ime.util.StringUtils
 import com.whale.ime.util.android.isDarkMode
 import kotlinx.coroutines.CoroutineScope
@@ -144,6 +146,7 @@ class ImeService : InputMethodService() {
     override fun onStartInput(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInput(editorInfo, restarting)
         currentEditorInfo = editorInfo
+        NormalWordLearningManager.breakContext()
         // 回车键「聊天发送」策略：每个输入会话都按新编辑框重算（null 时清空，避免沿用上一个框）
         EnterKeyPolicy.update(editorInfo)
         if (editorInfo != null) {
@@ -170,6 +173,7 @@ class ImeService : InputMethodService() {
         // 新输入框的选区还不知道（宿主随后会回调 onUpdateSelection），先按"没有选区"起步
         selectionStart = 0
         selectionEnd = 0
+        NormalWordLearningManager.breakContext()
         SmartSpacing.invalidate()
         if (!restarting) prevSnapshot()
         super.onStartInputView(editorInfo, restarting)
@@ -178,6 +182,7 @@ class ImeService : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         // 收起前顺手结算一次：这是进程即将转入 cached（可能被冻结）的最后时刻
         runCatching { ClipboardExpiry.touch() }
+        NormalWordLearningManager.breakContext()
         // 键盘收起只降到 CREATED，组合保留
         composeRoot?.imeLifecycleOwner?.hide()
         SmartSpacing.invalidate()
@@ -350,6 +355,8 @@ class ImeService : InputMethodService() {
         // 光标变化不是自己上屏造成的（用户点选、宿主改写文本）：混输的空格判定不再可信
         if (!SmartSpacing.consumeOwnCommit(oldSelStart, newSelStart)) {
             SmartSpacing.invalidate()
+            // 光标被外部移动/文本被改写后，上一次上屏与下一次上屏不再相邻
+            NormalWordLearningManager.breakContext()
         }
         // 「有没有选区」就地记下来：上屏前判断时不必再跨进程问一次宿主
         selectionStart = newSelStart
@@ -504,6 +511,19 @@ class ImeService : InputMethodService() {
      * **在同一次 commitText 里提交**，拆成两次会把空格插进 preedit 中间。
      */
     fun commitText(text: String) {
+        // 普通上屏学习：Rime 候选带 commit 元信息；标点/符号/剪贴板/自定义候选等直接提交时中断拼接上下文
+        val learnRecord = RimeEngine.consumeCommitRecord(text)
+        if (isPasswordEditor() || !allowsPersonalizedLearning()) {
+            NormalWordLearningManager.breakContext()
+        } else if (learnRecord != null) {
+            NormalWordLearningManager.observeCommit(
+                learnRecord.word,
+                learnRecord.code,
+                learnRecord.schema,
+            )
+        } else {
+            NormalWordLearningManager.breakContext()
+        }
         val body = decorateForCommit(text)
         val converted = toTextStyle(body)
         val replaced = composingLength
@@ -669,6 +689,12 @@ class ImeService : InputMethodService() {
             -> true
             else -> false
         }
+    }
+
+    /** 宿主声明了不参与个性化学习（如无痕/私密输入框）时不采集普通上屏词 */
+    private fun allowsPersonalizedLearning(): Boolean {
+        val info = currentEditorInfo ?: return true
+        return info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
     }
 
     /**

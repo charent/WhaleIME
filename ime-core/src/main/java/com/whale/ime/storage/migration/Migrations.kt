@@ -1,12 +1,13 @@
 package com.whale.ime.storage.migration
 
 import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * Room 迁移登记处。**新增迁移只改这个文件 + `WhaleDatabase` 的 `@Database(version = ...)`。**
  *
- * 当前库版本为 **1**（唯一基线），没有任何历史迁移：`ALL` 为空数组，
- * 旧版本的库文件会被直接重建（见 `WhaleDatabase` 的 `fallbackToDestructiveMigration`）。
+ * 当前库版本为 **2**：
+ * - 1 → 2：新增普通上屏学习的暂存表 `staged_word`（见 `storage/entity/StagedWord.kt`）。
  *
  * 下一次改表结构时：
  *
@@ -27,6 +28,27 @@ import androidx.room.migration.Migration
  */
 object Migrations {
 
+    internal val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `staged_word` (
+                    `word` TEXT NOT NULL,
+                    `code` TEXT NOT NULL,
+                    `schema` TEXT NOT NULL,
+                    `hits` INTEGER NOT NULL,
+                    `recentHits` TEXT NOT NULL,
+                    `createdAt` INTEGER NOT NULL,
+                    `lastSeenAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`word`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_staged_word_lastSeenAt` ON `staged_word` (`lastSeenAt`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_staged_word_hits` ON `staged_word` (`hits`)")
+        }
+    }
+
     /** 按声明顺序应用；顺序即版本链，不要重排 */
-    val ALL: Array<Migration> = emptyArray()
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2)
 }

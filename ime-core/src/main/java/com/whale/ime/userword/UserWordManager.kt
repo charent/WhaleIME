@@ -255,6 +255,45 @@ object UserWordManager {
         evictIfNeeded()
     }
 
+    /**
+     * 普通上屏学习达到门槛后的晋升入口：写入/累加学习词并立即生效。
+     *
+     * 与 [learn] 的区别：不走去抖（缓存侧已按独立输入计数），新词初始命中次数取
+     * 缓存累计值（≥1），已存在的词条只累加 `hits/updatedAt`，保留其手动来源与权重。
+     */
+    fun promoteLearned(word: String, rawCode: String, schema: String, learnedHits: Int): Boolean {
+        val code = UserWordCodec.normalizeCode(rawCode)
+        val trimmed = word.trim()
+        if (!isLearnable(trimmed, code)) return false
+        if (schema == SchemaIds.SCHEMA_EN || schema == SchemaIds.SCHEMA_ZH_HANDWRITING) return false
+
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            val existing = dao.find(trimmed, code)
+            if (existing != null) {
+                existing.hits += 1
+                existing.updatedAt = now
+                dao.update(existing)
+                words.put(existing)
+            } else {
+                val entity = UserWord(
+                    word = trimmed,
+                    code = code,
+                    schema = schema,
+                    source = UserWord.SOURCE_LEARNED,
+                    hits = learnedHits.coerceAtLeast(1),
+                    weight = 0,
+                    updatedAt = now,
+                )
+                dao.insert(entity)
+                total = dao.count()
+                words.put(entity)
+            }
+        }
+        evictIfNeeded()
+        return true
+    }
+
     private fun isLearnable(word: String, code: String): Boolean {
         if (word.isEmpty() || word.length > MAX_LEARN_WORD_LENGTH) return false
         if (code.isEmpty() || code.length > MAX_CODE_LENGTH) return false

@@ -41,6 +41,10 @@ object SettingsSearchIndex {
         mapOf(
             input.userDictEnable.key to SettingsDest.UserDict,
             input.userDictAutoLearn.key to SettingsDest.UserDict,
+            input.userDictNormalLearn.key to SettingsDest.UserDict,
+            input.userDictLearnWindowDays.key to SettingsDest.UserDict,
+            input.userDictLearnPromoteHits.key to SettingsDest.UserDict,
+            input.userDictLearnMaxWords.key to SettingsDest.UserDict,
         )
     }
 

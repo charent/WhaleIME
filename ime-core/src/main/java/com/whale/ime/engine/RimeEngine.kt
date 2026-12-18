@@ -3,6 +3,7 @@ package com.whale.ime.engine
 import android.view.KeyEvent
 import com.whale.ime.boot.Launcher
 import com.whale.ime.keyboard.layout.InputModeSwitcher
+import com.whale.ime.userword.NormalWordLearningManager
 import com.whale.ime.userword.UserWordManager
 import com.whale.ime.preference.AppPrefs
 import com.whale.ime.util.StringUtils
@@ -137,6 +138,10 @@ object RimeEngine {
     private class PendingSelect(val code: String, val text: String, val isFirstReal: Boolean)
     private val pendingSelects = mutableListOf<PendingSelect>()
 
+    /** 普通（非纠正）上屏的最近一次 commit 元信息，供 `ImeService.commitText` 消费 */
+    data class CommitRecord(val word: String, val code: String, val schema: String)
+    private var pendingNormalCommit: CommitRecord? = null
+
     fun init() {
         Rime.getInstance(false)
         engineStarted = true
@@ -144,6 +149,8 @@ object RimeEngine {
 
     fun selectSchema(mod: String): Boolean {
         keyRecordStack.clear()
+        pendingNormalCommit = null
+        NormalWordLearningManager.breakContext()
         charCase = MASK_CASE_LOWER
         if (!engineStarted) {
             Rime.startup(Launcher.instance.context, false)
@@ -939,6 +946,7 @@ object RimeEngine {
         preCommitText = ""
         associateKey = ""
         pendingSelects.clear()
+        pendingNormalCommit = null
         keyRecordStack.clear()
         endSegmentSession()
         readingRewriteInput = null
@@ -956,9 +964,27 @@ object RimeEngine {
         val word = pendingSelects.joinToString("") { it.text }
         // 自定义候选会被剔重/插在最前，所以"是不是首位"在选词时就按展示位置算好了
         val corrected = pendingSelects.any { !it.isFirstReal }
+        val schema = Rime.getCurrentRimeSchema()
         pendingSelects.clear()
-        if (!corrected) return
-        UserWordManager.learn(code, word, Rime.getCurrentRimeSchema())
+        if (corrected) {
+            // 纠正选择仍然直接走现有学习（已直接入库，不重复进入普通学习缓存）
+            pendingNormalCommit = null
+            UserWordManager.learn(code, word, schema)
+        } else {
+            pendingNormalCommit = CommitRecord(word.trim(), code, schema)
+        }
+    }
+
+    /**
+     * 取走并消费最近一次普通上屏的 commit 元信息。
+     *
+     * 只有本次实际上屏文本与记录一致才认定来自 Rime 正常选词；
+     * 标点/自定义候选/剪贴板等直接提交会返回 null，由调用方中断连续上下文。
+     */
+    fun consumeCommitRecord(committedText: String): CommitRecord? {
+        val record = pendingNormalCommit
+        pendingNormalCommit = null
+        return if (record != null && record.word == committedText) record else null
     }
 
     /** 走自定义候选（📋）直接提交时不经过 Rime 选词，清掉待结算记录避免串到下一次输入 */
@@ -968,6 +994,8 @@ object RimeEngine {
 
     fun destroy() {
         engineStarted = false
+        pendingNormalCommit = null
+        NormalWordLearningManager.breakContext()
         Rime.destroy()
     }
 

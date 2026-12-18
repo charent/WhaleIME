@@ -4,6 +4,22 @@ import android.content.SharedPreferences
 import com.whale.ime.core.R
 import com.whale.ime.preference.model.DoublePinyinSchemaMode
 
+/** 普通上屏学习缓存窗口：默认 30 天，范围 1~90 天 */
+const val USER_DICT_LEARN_DAYS_DEFAULT = 30
+const val USER_DICT_LEARN_DAYS_MIN = 1
+const val USER_DICT_LEARN_DAYS_MAX = 90
+
+/** 晋升阈值：默认窗口内 3 次，范围 2~10 次 */
+const val USER_DICT_LEARN_HITS_DEFAULT = 3
+const val USER_DICT_LEARN_HITS_MIN = 2
+const val USER_DICT_LEARN_HITS_MAX = 10
+
+/** 待学习缓存上限：默认 10000 条，范围 500~100000 条，步进 500 */
+const val USER_DICT_LEARN_MAX_WORDS_DEFAULT = 10000
+const val USER_DICT_LEARN_MAX_WORDS_MIN = 500
+const val USER_DICT_LEARN_MAX_WORDS_MAX = 100000
+const val USER_DICT_LEARN_MAX_WORDS_STEP = 500
+
 /**
  * 输入行为（中文 / 混合 / 纠错 / 英文 / 表情 / 符号 / 回车 / 用户词典）。
  *
@@ -165,6 +181,47 @@ class Input(sharedPreferences: SharedPreferences) :
         true,
         summary = R.string.user_dict_auto_learn_summary
     )
+
+    // 正常上屏的字词先暂存到待学习缓存，达到窗口次数后才晋升到用户词库
+    val userDictNormalLearn = switch(
+        R.string.user_dict_normal_learn,
+        "user_dict_normal_learn",
+        true,
+        summary = R.string.user_dict_normal_learn_summary
+    ) { userDictEnable.getValue() }
+
+    /** 普通学习滚动窗口（天）：超过窗口未再命中的缓存会被清理 */
+    val userDictLearnWindowDays = int(
+        R.string.user_dict_learn_window_days,
+        "user_dict_learn_window_days",
+        USER_DICT_LEARN_DAYS_DEFAULT,
+        USER_DICT_LEARN_DAYS_MIN,
+        USER_DICT_LEARN_DAYS_MAX,
+        unit = "天",
+        step = 1
+    ) { userDictEnable.getValue() && userDictNormalLearn.getValue() }
+
+    /** 窗口内命中达到该次数才晋升 */
+    val userDictLearnPromoteHits = int(
+        R.string.user_dict_learn_promote_hits,
+        "user_dict_learn_promote_hits",
+        USER_DICT_LEARN_HITS_DEFAULT,
+        USER_DICT_LEARN_HITS_MIN,
+        USER_DICT_LEARN_HITS_MAX,
+        unit = "次",
+        step = 1
+    ) { userDictEnable.getValue() && userDictNormalLearn.getValue() }
+
+    /** 待学习缓存最大条数，超出后按命中少、久未用淘汰 */
+    val userDictLearnMaxWords = int(
+        R.string.user_dict_learn_max_words,
+        "user_dict_learn_max_words",
+        USER_DICT_LEARN_MAX_WORDS_DEFAULT,
+        USER_DICT_LEARN_MAX_WORDS_MIN,
+        USER_DICT_LEARN_MAX_WORDS_MAX,
+        unit = "条",
+        step = USER_DICT_LEARN_MAX_WORDS_STEP
+    ) { userDictEnable.getValue() && userDictNormalLearn.getValue() }
 
     val titlePhrases = category(R.string.phrases)
 

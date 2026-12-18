@@ -15,6 +15,7 @@ import com.whale.ime.phrase.PhraseQuickCodeManager
 import com.whale.ime.preference.AppPrefs
 import com.whale.ime.storage.WhaleDatabase
 import com.whale.ime.theme.ThemeManager
+import com.whale.ime.userword.NormalWordLearningManager
 import com.whale.ime.userword.UserWordManager
 import com.whale.ime.util.android.defaultSharedPreferences
 import com.whale.ime.util.thread.ThreadPoolUtils
@@ -84,6 +85,7 @@ class Launcher {
             RimeDataInstaller(context).install()
             InputDispatcher.resetIme()  // 解决词库复制慢，导致先调用初始化问题
             UserWordManager.load()      // 用户词库载入内存索引，供候选注入高频查询
+            NormalWordLearningManager.load() // 普通上屏待学习缓存，清理过期条目
             PhraseQuickCodeManager.load() // 常用语快捷码索引（开关打开时参与候选注入）
             // 纠错/模糊音开关落地为 pinyin.custom.yaml patch；内容没变时是纯文件比对，零开销
             CorrectionSchema.syncFromPrefs(context)

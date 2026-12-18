@@ -11,20 +11,22 @@ import com.whale.ime.storage.dao.ClipboardDao
 import com.whale.ime.storage.dao.PhraseDao
 import com.whale.ime.storage.dao.SideSymbolDao
 import com.whale.ime.storage.dao.SkbFunDao
+import com.whale.ime.storage.dao.StagedWordDao
 import com.whale.ime.storage.dao.UsedSymbolDao
 import com.whale.ime.storage.dao.UserWordDao
 import com.whale.ime.storage.entity.Clipboard
 import com.whale.ime.storage.entity.Phrase
 import com.whale.ime.storage.entity.SideSymbol
 import com.whale.ime.storage.entity.SkbFun
+import com.whale.ime.storage.entity.StagedWord
 import com.whale.ime.storage.entity.UsedSymbol
 import com.whale.ime.storage.entity.UserWord
 import com.whale.ime.storage.migration.Migrations
 import com.whale.ime.util.thread.ThreadPoolUtils
 
 @Database(
-    entities = [SideSymbol::class, Clipboard::class, UsedSymbol::class, Phrase::class, SkbFun::class, UserWord::class],
-    version = 1,
+    entities = [SideSymbol::class, Clipboard::class, UsedSymbol::class, Phrase::class, SkbFun::class, UserWord::class, StagedWord::class],
+    version = 2,
     exportSchema = false
 )
 abstract class WhaleDatabase : RoomDatabase() {
@@ -34,6 +36,7 @@ abstract class WhaleDatabase : RoomDatabase() {
     abstract fun phraseDao(): PhraseDao
     abstract fun skbFunDao(): SkbFunDao
     abstract fun userWordDao(): UserWordDao
+    abstract fun stagedWordDao(): StagedWordDao
 
     companion object {
 

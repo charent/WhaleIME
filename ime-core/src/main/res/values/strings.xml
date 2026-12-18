@@ -104,6 +104,11 @@
     <string name="user_dict_enable_summary">自定义的词参与候选，输入编码后排在候选最前</string>
     <string name="user_dict_auto_learn">自动学习纠正的词</string>
     <string name="user_dict_auto_learn_summary">输入时选择了非首位的候选，自动记入词库</string>
+    <string name="user_dict_normal_learn">自动学习常用上屏词</string>
+    <string name="user_dict_normal_learn_summary">正常上屏的字词先暂存到待学习缓存，窗口内达到次数才进入词库；久未出现的自动丢弃</string>
+    <string name="user_dict_learn_window_days">学习统计窗口</string>
+    <string name="user_dict_learn_promote_hits">晋升次数阈值</string>
+    <string name="user_dict_learn_max_words">待学习缓存上限</string>
     <string name="keyboard_feedback">按键反馈</string>
     <string name="clipboard_suggestion_timeout">剪贴板提示超时</string>
     <string name="theme">主题</string>
