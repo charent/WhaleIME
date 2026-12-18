@@ -209,7 +209,8 @@ pwsh -File scripts/run-tests.ps1                   # 单元测试（-Module core
 - 学习入口只有两处：`RimeEngine.flushLearning()`（一次输入结束时结算，选过非首位候选才记）与
   `RimeEngine.learnComposedWord()`（分段选词拼完整串才记，任一段是简拼则不记）。
 - 注入复用 `📋`（`RimeEngine.CUSTOM_TAG`）候选通道，所以 `customPhraseSize` 的下标偏移逻辑不要改动。
-- 管理界面是 `compose/settings/screens/UserDictScreen.kt`（设置 → 输入法 → 用户词库）；导入导出不单独实现，
+- 管理界面是 `compose/settings/screens/UserDictManageScreen.kt`（设置 → 用户词库 → 「管理用户词库」，
+  独立路由 `userDictManage`；`UserDictScreen.kt` 只留策略开关与入口）；导入导出不单独实现，
   统一走「备份与恢复」的 zip 包（`ime-core/.../backup/UserDataBackup.kt`，用户词库是其中一个分类）；
   `UserWordCodec` 只做编码规范化与长度上限。
 

@@ -26,6 +26,7 @@ import com.whale.ime.compose.settings.screens.PrivacyPolicyScreen
 import com.whale.ime.compose.settings.screens.SettingsSearchScreen
 import com.whale.ime.compose.settings.screens.SidebarSymbolScreen
 import com.whale.ime.compose.settings.screens.ThemeScreen
+import com.whale.ime.compose.settings.screens.UserDictManageScreen
 import com.whale.ime.compose.settings.screens.UserDictScreen
 import com.whale.ime.compose.settings.screens.VoiceSettingsScreen
 
@@ -43,6 +44,7 @@ enum class SettingsDest(val route: String, @StringRes val title: Int) {
     Handwriting("handwriting", R.string.ime_settings_handwriting),
     Voice("voice", R.string.ime_settings_voice),
     UserDict("userDict", R.string.user_dict),
+    UserDictManage("userDictManage", R.string.user_dict_manage),
     Theme("theme", R.string.theme_and_appearance),
     Feedback("feedback", R.string.keyboard_feedback),
     Keyboard("keyboard", R.string.setting_ime_keyboard),
@@ -207,6 +209,12 @@ fun SettingsNavHost(
         }
         composable(SettingsDest.UserDict.route) {
             UserDictScreen(
+                onBack = back,
+                onManage = { go(SettingsDest.UserDictManage) },
+            )
+        }
+        composable(SettingsDest.UserDictManage.route) {
+            UserDictManageScreen(
                 onBack = back,
                 onBackup = { go(SettingsDest.Backup) },
             )

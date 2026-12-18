@@ -156,6 +156,16 @@
     <!-- 用户词库 -->
     <string name="user_dict">用户词库</string>
     <string name="user_dict_manage">管理用户词库</string>
+    <string name="user_dict_manage_summary">搜索、编辑、清理词条与待学习缓存</string>
+    <string name="user_dict_clear_search">清除搜索</string>
+    <string name="user_dict_jump_page">跳转页码</string>
+    <string name="user_dict_jump_page_label">页码（1 - %1$d）</string>
+    <string name="user_dict_jump_page_invalid">请输入 1 - %1$d 之间的页码</string>
+    <string name="user_dict_jump_page_confirm">跳转</string>
+    <string name="user_dict_empty_hint">点击右上角「新增词条」手动添加</string>
+    <string name="user_dict_no_match_hint">换个关键词或切换来源筛选试试</string>
+    <string name="user_dict_filter_empty_hint">当前筛选下没有词条，切换到「全部」看看</string>
+    <string name="user_dict_staged_empty_hint">正常上屏的字词会先暂存在这里，达到晋升阈值后进入词库</string>
     <string name="user_dict_enable">使用用户词库</string>
     <string name="user_dict_enable_summary">自定义的词参与候选，输入编码后排在候选最前</string>
     <string name="user_dict_auto_learn">自动学习纠正的词</string>
@@ -203,6 +213,7 @@
     <string name="user_dict_source_manual">手动</string>
     <string name="user_dict_source_learned">学习</string>
     <string name="user_dict_item_summary">%1$s · %2$d 次 · 权重 %3$d</string>
+    <string name="user_dict_item_meta">命中 %1$d 次 · 权重 %2$d</string>
     <string name="user_dict_word_empty">词语不能为空</string>
     <string name="user_dict_code_invalid">编码只能包含字母和数字，长度 1-24</string>
     <string name="user_dict_duplicate">该词语 + 编码已存在</string>
