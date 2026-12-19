@@ -9,6 +9,7 @@ import com.whale.ime.preference.AppPrefs
 import com.whale.ime.storage.WhaleDatabase
 import com.whale.ime.storage.entity.Clipboard
 import com.whale.ime.storage.entity.Phrase
+import com.whale.ime.storage.entity.StagedWord
 import com.whale.ime.storage.entity.UserWord
 import com.whale.ime.util.android.defaultSharedPreferences
 import kotlinx.serialization.json.Json
@@ -63,6 +64,24 @@ class UserDataBackupTest {
 
     private fun word(text: String, code: String, source: Int = UserWord.SOURCE_MANUAL, weight: Int = 0) =
         UserWord(word = text, code = code, source = source, weight = weight)
+
+    private fun stagedWord(
+        text: String,
+        code: String,
+        times: List<Long>,
+        schema: String = "t9_pinyin",
+    ): StagedWord {
+        val sorted = times.sorted()
+        return StagedWord(
+            word = text,
+            code = code,
+            schema = schema,
+            hits = sorted.size,
+            recentHits = sorted.joinToString(","),
+            createdAt = sorted.first(),
+            lastSeenAt = sorted.last(),
+        )
+    }
 
     private fun export(
         categories: Set<String>,
@@ -289,6 +308,85 @@ class UserDataBackupTest {
             UserDataBackup.import(ByteArrayInputStream(out.toByteArray()), setOf(BackupCategory.USER_DICT.id))
                 .isFailure
         ).isTrue()
+    }
+
+    // ---------------------------------------------------------------- 待学习缓存
+
+    @Test
+    fun `待学习缓存默认勾选并计入统计`() {
+        assertThat(BackupCategory.DefaultSelection).contains(BackupCategory.STAGED_WORDS.id)
+        val now = System.currentTimeMillis()
+        db.stagedWordDao().insert(stagedWord("待学词", "dxc", listOf(now)))
+        assertThat(UserDataBackup.stats().stagedWords).isEqualTo(1)
+    }
+
+    @Test
+    fun `待学习缓存导出并按分类覆盖恢复`() {
+        val now = System.currentTimeMillis()
+        db.stagedWordDao().insert(
+            stagedWord("待学词", "dxc", listOf(now - 1000, now), schema = "t9_pinyin")
+        )
+
+        val (bytes, manifest) = export(setOf(BackupCategory.STAGED_WORDS.id))
+        assertThat(manifest.categories.keys).containsExactly(BackupCategory.STAGED_WORDS.id)
+        assertThat(manifest.categories[BackupCategory.STAGED_WORDS.id]).isEqualTo(1)
+        assertThat(entryNames(bytes)).contains("dict/staged_word.jsonl")
+        val lines = entryText(bytes, "dict/staged_word.jsonl")!!.lines().filter { it.isNotBlank() }
+        assertThat(lines).hasSize(1)
+        assertThat(json.decodeFromString<StagedWord>(lines.single()).word).isEqualTo("待学词")
+
+        // 换机：清空后放入另一条本地缓存，OVERWRITE 应清掉它并恢复备份内容
+        db.stagedWordDao().deleteAll()
+        db.stagedWordDao().insert(stagedWord("本地缓存", "bdc", listOf(now)))
+
+        val result = UserDataBackup.import(
+            ByteArrayInputStream(bytes),
+            setOf(BackupCategory.STAGED_WORDS.id),
+            mode = UserDataBackup.ImportMode.OVERWRITE,
+        ).getOrThrow()
+
+        assertThat(result.counts[BackupCategory.STAGED_WORDS.id]).isEqualTo(1)
+        assertThat(result.needsRestart).isFalse()
+        val restored = db.stagedWordDao().find("待学词")!!
+        assertThat(restored.code).isEqualTo("dxc")
+        assertThat(restored.schema).isEqualTo("t9_pinyin")
+        assertThat(restored.hits).isEqualTo(2)
+        assertThat(restored.recentHits).isEqualTo("${now - 1000},$now")
+        assertThat(db.stagedWordDao().find("本地缓存")).isNull()
+    }
+
+    @Test
+    fun `待学习缓存 MERGE 保留本地命中进度`() {
+        val now = System.currentTimeMillis()
+        val localTimes = listOf(now, now - 1000, now - 2000, now - 3000, now - 4000)
+        db.stagedWordDao().insert(stagedWord("共同缓存", "gtc", localTimes))
+
+        val (bytes, _) = run {
+            db.stagedWordDao().deleteAll()
+            db.stagedWordDao().insertAll(
+                listOf(
+                    stagedWord("共同缓存", "gtc", listOf(now)),
+                    stagedWord("备份新增缓存", "bfx", listOf(now)),
+                )
+            )
+            val data = export(setOf(BackupCategory.STAGED_WORDS.id))
+            db.stagedWordDao().deleteAll()
+            db.stagedWordDao().insert(stagedWord("共同缓存", "gtc", localTimes))
+            data
+        }
+
+        val result = UserDataBackup.import(
+            ByteArrayInputStream(bytes),
+            setOf(BackupCategory.STAGED_WORDS.id),
+            mode = UserDataBackup.ImportMode.MERGE,
+        ).getOrThrow()
+
+        assertThat(result.counts[BackupCategory.STAGED_WORDS.id]).isEqualTo(1)
+        val local = db.stagedWordDao().find("共同缓存")!!
+        assertThat(local.hits).isEqualTo(5)
+        assertThat(local.code).isEqualTo("gtc")
+        assertThat(db.stagedWordDao().find("备份新增缓存")?.code).isEqualTo("bfx")
+        assertThat(db.stagedWordDao().count()).isEqualTo(2)
     }
 
     // ---------------------------------------------------------------- 设置项

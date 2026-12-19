@@ -158,6 +158,7 @@
     <string name="exception_user_data_metadata">找不到用户数据的元数据</string>
     <string name="backup_category_user_dict">用户词典</string>
     <string name="backup_category_learned">自动学习词</string>
+    <string name="backup_category_staged">待学习缓存</string>
     <string name="backup_category_clipboard">剪贴板历史</string>
     <string name="backup_category_phrase">常用语</string>
     <string name="backup_category_symbols">侧边符号与工具栏</string>

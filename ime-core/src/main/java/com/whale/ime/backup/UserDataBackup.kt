@@ -11,10 +11,12 @@ import com.whale.ime.storage.entity.Clipboard
 import com.whale.ime.storage.entity.Phrase
 import com.whale.ime.storage.entity.SideSymbol
 import com.whale.ime.storage.entity.SkbFun
+import com.whale.ime.storage.entity.StagedWord
 import com.whale.ime.storage.entity.UsedSymbol
 import com.whale.ime.storage.entity.UserWord
 import com.whale.ime.preference.AppPrefs
 import com.whale.ime.dispatch.InputDispatcher
+import com.whale.ime.userword.NormalWordLearningManager
 import com.whale.ime.userword.UserWordManager
 import com.whale.ime.phrase.PhraseQuickCodeManager
 import com.whale.ime.util.android.appVersionName
@@ -56,6 +58,7 @@ import com.whale.ime.boot.rime.RimePaths
  * settings/preferences.json     # 每个偏好组一个对象，值带类型标记
  * dict/user_word.jsonl          # 手动添加的词
  * dict/learned_word.jsonl       # 自动学习的词
+ * dict/staged_word.jsonl        # 待学习缓存
  * clipboard/clipboard.jsonl
  * phrase/phrase.jsonl
  * symbols/side_symbol.jsonl / used_symbol.jsonl / skbfun.jsonl
@@ -77,6 +80,7 @@ object UserDataBackup {
     private const val SETTINGS_NAME = "settings/preferences.json"
     private const val WORD_MANUAL_NAME = "dict/user_word.jsonl"
     private const val WORD_LEARNED_NAME = "dict/learned_word.jsonl"
+    private const val WORD_STAGED_NAME = "dict/staged_word.jsonl"
     private const val CLIPBOARD_NAME = "clipboard/clipboard.jsonl"
     private const val PHRASE_NAME = "phrase/phrase.jsonl"
     private const val SIDE_SYMBOL_NAME = "symbols/side_symbol.jsonl"
@@ -110,6 +114,7 @@ object UserDataBackup {
     data class Stats(
         val manualWords: Int = 0,
         val learnedWords: Int = 0,
+        val stagedWords: Int = 0,
         val clipboard: Int = 0,
         val phrases: Int = 0,
         val sideSymbols: Int = 0,
@@ -147,9 +152,11 @@ object UserDataBackup {
     // ---------------------------------------------------------------- 统计
 
     fun stats(): Stats {
+        NormalWordLearningManager.flushPendingWrites()
         return Stats(
             manualWords = db.userWordDao().countQuery("", UserWord.SOURCE_MANUAL),
             learnedWords = db.userWordDao().countQuery("", UserWord.SOURCE_LEARNED),
+            stagedWords = db.stagedWordDao().count(),
             clipboard = db.clipboardDao().getCount(),
             phrases = db.phraseDao().count(),
             sideSymbols = db.sideSymbolDao().getAllSideSymbolPinyin().size +
@@ -178,6 +185,10 @@ object UserDataBackup {
             words.filter { it.source == UserWord.SOURCE_MANUAL } else emptyList()
         val learnedWords = if (BackupCategory.LEARNED_WORDS.id in categories)
             words.filter { it.source == UserWord.SOURCE_LEARNED } else emptyList()
+        val stagedWords = if (BackupCategory.STAGED_WORDS.id in categories) {
+            NormalWordLearningManager.flushPendingWrites()
+            db.stagedWordDao().getAll()
+        } else emptyList()
         val clipboard = if (BackupCategory.CLIPBOARD.id in categories)
             db.clipboardDao().getAll() else emptyList()
         val phrases = if (BackupCategory.PHRASE.id in categories)
@@ -201,6 +212,7 @@ object UserDataBackup {
 
         counts[BackupCategory.USER_DICT.id] = manualWords.size
         counts[BackupCategory.LEARNED_WORDS.id] = learnedWords.size
+        counts[BackupCategory.STAGED_WORDS.id] = stagedWords.size
         counts[BackupCategory.CLIPBOARD.id] = clipboard.size
         counts[BackupCategory.PHRASE.id] = phrases.size
         counts[BackupCategory.SYMBOLS.id] = sideSymbols.size + usedSymbols.size + skbFuns.size
@@ -230,6 +242,7 @@ object UserDataBackup {
 
                 writeJsonLines(zip, WORD_MANUAL_NAME, manualWords)
                 writeJsonLines(zip, WORD_LEARNED_NAME, learnedWords)
+                writeJsonLines(zip, WORD_STAGED_NAME, stagedWords)
                 writeJsonLines(zip, CLIPBOARD_NAME, clipboard)
                 writeJsonLines(zip, PHRASE_NAME, phrases)
                 writeJsonLines(zip, SIDE_SYMBOL_NAME, sideSymbols)
@@ -297,6 +310,11 @@ object UserDataBackup {
                     db, words, UserWord.SOURCE_LEARNED, mode
                 )
             }
+            if (BackupCategory.STAGED_WORDS.id in categories) {
+                NormalWordLearningManager.flushPendingWrites()
+                val words = readJsonLines<StagedWord>(dir, WORD_STAGED_NAME)
+                counts[BackupCategory.STAGED_WORDS.id] = importStagedWords(db, words, mode)
+            }
             if (BackupCategory.CLIPBOARD.id in categories) {
                 counts[BackupCategory.CLIPBOARD.id] =
                     importClipboard(db, readJsonLines<Clipboard>(dir, CLIPBOARD_NAME), mode)
@@ -335,6 +353,9 @@ object UserDataBackup {
             ) {
                 runCatching { UserWordManager.reload() }
             }
+            if (BackupCategory.STAGED_WORDS.id in categories) {
+                runCatching { NormalWordLearningManager.reloadFromDb(db) }
+            }
             if (BackupCategory.THEME.id in categories) {
                 runCatching { ThemeManager.refreshThemes() }
             }
@@ -358,6 +379,24 @@ object UserDataBackup {
         }
         val existing = dao.getAll().mapTo(HashSet()) { it.word to it.code }
         val incoming = words.filter { (it.word to it.code) !in existing }
+        dao.insertAll(incoming)
+        return incoming.size
+    }
+
+    private fun importStagedWords(
+        db: WhaleDatabase,
+        words: List<StagedWord>,
+        mode: ImportMode,
+    ): Int {
+        if (words.isEmpty()) return 0
+        val dao = db.stagedWordDao()
+        if (mode == ImportMode.OVERWRITE) {
+            dao.deleteAll()
+            dao.insertAll(words)
+            return words.size
+        }
+        val existing = dao.getAll().mapTo(HashSet()) { it.word }
+        val incoming = words.filter { it.word !in existing }
         dao.insertAll(incoming)
         return incoming.size
     }
@@ -641,6 +680,7 @@ enum class BackupCategory(
 ) {
     USER_DICT("user_dict", R.string.backup_category_user_dict, true),
     LEARNED_WORDS("learned_words", R.string.backup_category_learned, true),
+    STAGED_WORDS("staged_words", R.string.backup_category_staged, true),
     CLIPBOARD("clipboard", R.string.backup_category_clipboard, true),
     PHRASE("phrase", R.string.backup_category_phrase, false),
     SYMBOLS("symbols", R.string.backup_category_symbols, false),

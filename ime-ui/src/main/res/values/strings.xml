@@ -361,9 +361,10 @@
     <string name="backup_and_restore_summary">按需导出/恢复用户词典、剪贴板、设置项等</string>
     <string name="backup_section_content">导出内容</string>
     <string name="backup_advanced_section">高级选项</string>
-    <string name="backup_export_hint">勾选要导出或恢复的内容；默认只带用户词典与剪贴板历史</string>
+    <string name="backup_export_hint">勾选要导出或恢复的内容；默认带上用户词典、自动学习词、待学习缓存与剪贴板历史</string>
     <string name="backup_category_user_dict">用户词典</string>
     <string name="backup_category_learned">自动学习词</string>
+    <string name="backup_category_staged">待学习缓存</string>
     <string name="backup_category_clipboard">剪贴板历史</string>
     <string name="backup_category_phrase">常用语</string>
     <string name="backup_category_symbols">侧边符号与工具栏</string>

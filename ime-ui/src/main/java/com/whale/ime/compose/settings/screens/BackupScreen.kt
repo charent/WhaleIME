@@ -76,7 +76,7 @@ import kotlinx.coroutines.withContext
 /**
  * 数据备份与恢复。
  *
- * - 导出的内容按分类勾选：默认只有「用户词典 + 自动学习词 + 剪贴板历史」，
+ * - 导出的内容按分类勾选：默认只有「用户词典 + 自动学习词 + 待学习缓存 + 剪贴板历史」，
  *   一键全选会连设置项（逐组）、常用语、符号、主题一起带上；
  * - 导入先读包内 manifest，只列出这个包里真的有的分类，默认覆盖（可切合并）；
  * - Rime 自学习词库在高级区：它不可按词条合并、恢复后必须重启。
@@ -244,6 +244,12 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     summary = context.getString(R.string.backup_count_items, stats.learnedWords),
                     checked = BackupCategory.LEARNED_WORDS.id in selected,
                     onCheckedChange = { selected = selected.toggle(BackupCategory.LEARNED_WORDS.id, it) },
+                )
+                SettingCheckRow(
+                    title = string(BackupCategory.STAGED_WORDS.title),
+                    summary = context.getString(R.string.backup_count_items, stats.stagedWords),
+                    checked = BackupCategory.STAGED_WORDS.id in selected,
+                    onCheckedChange = { selected = selected.toggle(BackupCategory.STAGED_WORDS.id, it) },
                 )
                 SettingCheckRow(
                     title = string(BackupCategory.CLIPBOARD.title),

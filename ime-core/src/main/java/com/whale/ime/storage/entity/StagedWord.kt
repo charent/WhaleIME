@@ -3,6 +3,7 @@ package com.whale.ime.storage.entity
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
+import kotlinx.serialization.Serializable
 
 /**
  * 普通上屏字词的待学习缓存（晋升前的暂存区）。
@@ -15,7 +16,9 @@ import androidx.room.Index
  *
  * 主键只用 `word`（不使用 `word + code`）：同一个词通过全拼/九键/双拼输入的编码不同，
  * 按词聚合才能正确累计使用次数；`code` 保存最近一次观测到的编码，晋升时写入用户词库。
+ * [Serializable] 供备份（`UserDataBackup`）以 jsonl 形式导出/恢复，与 Room 注解互不影响。
  */
+@Serializable
 @Entity(
     tableName = "staged_word",
     primaryKeys = ["word"],

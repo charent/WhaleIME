@@ -78,14 +78,19 @@ object NormalWordLearningManager {
 
     /** 启动时后台线程调用：载入缓存表，清理过期条目并修复超过上限的旧数据 */
     fun load() {
+        loadFrom(WhaleDatabase.instance)
+    }
+
+    private fun loadFrom(db: WhaleDatabase) {
         if (loaded) return
         synchronized(lock) {
             if (loaded) return
             val now = System.currentTimeMillis()
             val cfg = readConfig()
             val cutoff = now - cfg.windowMs
-            runCatching { dao.deleteExpired(cutoff) }
-            val rows = runCatching { dao.getAll() }.getOrElse { return }
+            val dbDao = db.stagedWordDao()
+            runCatching { dbDao.deleteExpired(cutoff) }
+            val rows = runCatching { dbDao.getAll() }.getOrElse { return }
             cache.clear()
             rows.forEach { row ->
                 val active = StagedHitPolicy.activeTimes(row.recentHits, now, cfg.windowMs)
@@ -105,6 +110,43 @@ object NormalWordLearningManager {
             loaded = true
             if (pendingDeletes.isNotEmpty() || pendingUpserts.isNotEmpty()) scheduleWriterLocked()
         }
+    }
+
+    /**
+     * 阻塞等待已排队的落盘/晋升完成（只能在 IO/测试线程调用）。
+     *
+     * 备份导出前必须调用，否则只写进内存、尚未落盘的命中统计会缺失。
+     */
+    fun flushPendingWrites() {
+        synchronized(lock) {
+            if (clearRequested || purgeRequested || pendingPromotions.isNotEmpty() ||
+                pendingDeletes.isNotEmpty() || pendingUpserts.isNotEmpty()
+            ) {
+                scheduleWriterLocked()
+            }
+        }
+        awaitPendingWrites()
+    }
+
+    /**
+     * 备份恢复后重建内存缓存（只能在 IO/测试线程调用）。
+     *
+     * 先丢弃尚未落盘的旧命中与待写队列，再按 [db] 中的 `staged_word` 重新加载，
+     * 让导入结果立刻参与后续统计，并按滚动窗口清理过期条目。
+     */
+    fun reloadFromDb(db: WhaleDatabase = WhaleDatabase.instance) {
+        awaitPendingWrites()
+        synchronized(lock) {
+            cache.clear()
+            accumulator.clear()
+            pendingUpserts.clear()
+            pendingDeletes.clear()
+            pendingPromotions.clear()
+            clearRequested = false
+            purgeRequested = false
+            loaded = false
+        }
+        loadFrom(db)
     }
 
     // ---------------------------------------------------------------- 上屏采集
