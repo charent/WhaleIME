@@ -82,3 +82,13 @@ internal class PhraseAccumulator(
         }
     }
 }
+
+/**
+ * 把一次提交产生的候选交给暂存策略前的过滤：
+ * 当前词已被纠正/分段路径直接学习时跳过它本身，但保留它和上下文拼出的跨次词。
+ */
+internal fun List<PhraseAccumulator.Candidate>.forStaging(
+    currentWord: String,
+    skipSelfStage: Boolean,
+): List<PhraseAccumulator.Candidate> =
+    if (!skipSelfStage) this else filter { it.word != currentWord.trim() }

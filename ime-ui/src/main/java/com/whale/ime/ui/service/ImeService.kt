@@ -520,6 +520,7 @@ class ImeService : InputMethodService() {
                 learnRecord.word,
                 learnRecord.code,
                 learnRecord.schema,
+                learnRecord.skipSelfStage,
             )
         } else {
             NormalWordLearningManager.breakContext()

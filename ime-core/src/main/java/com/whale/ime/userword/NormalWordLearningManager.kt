@@ -152,11 +152,18 @@ object NormalWordLearningManager {
     // ---------------------------------------------------------------- 上屏采集
 
     /**
-     * 记录一次正常上屏（普通候选或跨次拼接的词）。
+     * 记录一次正常上屏（普通候选、纠正选字或跨次拼接的词）。
      *
      * 设置开关关闭、英文/手写方案、非纯汉字 token 会中断连续上下文且不计入。
+     * [skipSelfStage] 为 true 时表示当前词已由纠正/分段路径直接学习，只参与上下文拼接，
+     * 不再把当前词本身重复写入待学习缓存。
      */
-    fun observeCommit(word: String, rawCode: String, schema: String) {
+    fun observeCommit(
+        word: String,
+        rawCode: String,
+        schema: String,
+        skipSelfStage: Boolean = false,
+    ) {
         val cfg = readConfig()
         if (!cfg.enabled || schema == SchemaIds.SCHEMA_EN || schema == SchemaIds.SCHEMA_ZH_HANDWRITING) {
             breakContext()
@@ -166,7 +173,9 @@ object NormalWordLearningManager {
         val now = System.currentTimeMillis()
         synchronized(lock) {
             if (!loaded) return
+            val trimmed = word.trim()
             val candidates = accumulator.observe(word, rawCode, now)
+                .forStaging(trimmed, skipSelfStage)
             if (candidates.isEmpty()) return
             var changed = false
             for (candidate in candidates) {

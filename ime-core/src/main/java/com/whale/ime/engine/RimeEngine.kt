@@ -138,8 +138,18 @@ object RimeEngine {
     private class PendingSelect(val code: String, val text: String, val isFirstReal: Boolean)
     private val pendingSelects = mutableListOf<PendingSelect>()
 
-    /** 普通（非纠正）上屏的最近一次 commit 元信息，供 `ImeService.commitText` 消费 */
-    data class CommitRecord(val word: String, val code: String, val schema: String)
+    /**
+     * 普通上屏的 commit 元信息，供 `ImeService.commitText` 消费。
+     *
+     * [skipSelfStage] 只表示「当前词本身已走直接学习（纠正/分段），不要再暂存一次」；
+     * 它不中断上下文，当前词仍会作为后续跨次组合的 token 参与拼接。
+     */
+    data class CommitRecord(
+        val word: String,
+        val code: String,
+        val schema: String,
+        val skipSelfStage: Boolean = false,
+    )
     private var pendingNormalCommit: CommitRecord? = null
 
     fun init() {
@@ -428,10 +438,11 @@ object RimeEngine {
         val remainder = (restBeforeFocus + leftover + restAfterFocus)
             .replace("'", "").replace(" ", "")
         if (remainder.isEmpty()) {
-            learnComposedWord(composedWord ?: picked.text)
+            val record = learnComposedWord(composedWord ?: picked.text)
             endSegmentSession()
             Rime.clearComposition()
             updateCandidatesOrCommitText()
+            if (record != null) pendingNormalCommit = record
             return false
         }
         segmentPickStack.addLast(SegmentPickEntry(inputBefore, picked.text))
@@ -469,10 +480,15 @@ object RimeEngine {
      * 简拼段（`b'si` 的 `b`、`jianmso` 里的 `m`）不记：压缩码对不同词复用，
      * 记下来只会互相挤占，而且拼出来的整串未必是用户想要的那个词。
      */
-    private fun learnComposedWord(word: String) {
-        val code = segmentSessionInput ?: return
-        if (!isFullSpelling(segmentSessionSegments)) return
-        UserWordManager.learn(code, word, Rime.getCurrentRimeSchema())
+    private fun learnComposedWord(word: String): CommitRecord? {
+        val code = segmentSessionInput ?: return null
+        val schema = Rime.getCurrentRimeSchema()
+        if (isFullSpelling(segmentSessionSegments)) {
+            UserWordManager.learn(code, word, schema)
+        }
+        // 分段拼词已经直接学习过自身（简拼段则刻意不记），不再暂存当前词；
+        // 但仍要返回 commit 记录，让后续上屏能把它当作上下文拼出跨次词。
+        return CommitRecord(word.trim(), code, schema, skipSelfStage = true)
     }
 
     /** 分段是否都是完整音节（出现简拼/缩写段就返回 false） */
@@ -967,12 +983,16 @@ object RimeEngine {
         val schema = Rime.getCurrentRimeSchema()
         pendingSelects.clear()
         if (corrected) {
-            // 纠正选择仍然直接走现有学习（已直接入库，不重复进入普通学习缓存）
-            pendingNormalCommit = null
+            // 纠正选择仍直接入用户词库，但不能因此截断连续上屏上下文；
+            // 只标记当前词本身不再重复暂存，后续跨次组合照常进入待学习。
             UserWordManager.learn(code, word, schema)
-        } else {
-            pendingNormalCommit = CommitRecord(word.trim(), code, schema)
         }
+        pendingNormalCommit = CommitRecord(
+            word = word.trim(),
+            code = code,
+            schema = schema,
+            skipSelfStage = corrected,
+        )
     }
 
     /**

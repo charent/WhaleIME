@@ -83,4 +83,19 @@ class PhraseAccumulatorTest {
         assertThat(acc.observe("鱼", "Yu", 2_000).map { it.word to it.code })
             .containsExactly("肥鱼" to "feiyu")
     }
+
+    @Test
+    fun `纠正选字仍参与跨次组合且只跳过自身暂存`() {
+        val acc = PhraseAccumulator()
+        // 「念」「忧」都是纠错选字（直接学习），但上下文不能被截断
+        assertThat(acc.observe("念", "nian", 1_000)).isEmpty()
+        val combo = acc.observe("忧", "you", 2_000).forStaging("忧", skipSelfStage = true)
+        assertThat(combo.map { it.word to it.code })
+            .containsExactly("念忧" to "nianyou")
+
+        // 多字词被纠正选中：直接学习过，不再重复暂存自身；与上文组合仍保留
+        val multi = acc.observe("天气", "tianqi", 3_000).forStaging("天气", skipSelfStage = true)
+        assertThat(multi.map { it.word })
+            .containsExactly("忧天气", "念忧天气").inOrder()
+    }
 }
