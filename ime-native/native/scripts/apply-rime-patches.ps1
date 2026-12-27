@@ -7,6 +7,8 @@
 #   2. rime-corrector-whale.cc         -> src/rime/dict/corrector.cc   （纠错邻键表补全 +
 #        默认使用有效 Script 目录上的有界加权 Damerau-Levenshtein 扫描：
 #        替换(1)/插入(漏打,1)/删除(多打,1)/换位(2)，只返回 distance>0 的结果；
+#        尾部删除剪枝（2026-12-27）：同一拼写若只消费前 m 个按键就能以更小编辑距离命中，
+#        不再产出更长跨度 —— 修复 kang 吃进下一个音节首字母（jiankanglei 选肩扛后剩 ei）；
 #        CORR_ALGO=legacy 仅供测试台回退旧 BFS，目录配置失败不会静默回退）
 #   3. rime-syllabifier-whale.cc       -> src/rime/algo/syllabifier.cc （纠错五连修：
 #        阈值 5→2 / 惩罚按编辑距离缩放 / 补全改从精确前沿生长，不再被纠错边禁用 /

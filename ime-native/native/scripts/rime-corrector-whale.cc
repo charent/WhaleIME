@@ -681,9 +681,19 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
     const uint8_t* const final_row = rows + (m % 3) * columns;
     const size_t j_begin = m > threshold ? m - threshold : 1;
     const size_t j_end = (std::min)(n, m + threshold);
+    // WhaleIME 2026-12-27: 输入比拼写多出来的部分可能是「多按的键」（j > m），
+    // 但若这个拼写只消费前 m 个按键就已经有更小的编辑距离，后面多吃的字符
+    // 纯粹是尾部删除、并没有让匹配变好 —— 它会把下一个音节的首字母吞掉：
+    // jiankanglei 的 kang 若吃进 "kangl"，选「肩扛」后只剩 ei，类（lei）再也选不到。
+    // 保留「多吃按键确实换来更小距离」的对齐（如 zhoong → zhong），
+    // 只剪掉严格劣于短前缀的尾部延长边。
+    const uint8_t shorter_prefix_distance =
+        (m < columns) ? final_row[m] : unreachable;
     for (size_t j = j_begin; j <= j_end; ++j) {
       const size_t distance = final_row[j];
       if (distance == 0 || distance > threshold)
+        continue;
+      if (j > m && shorter_prefix_distance < distance)
         continue;
       if (m > j * 2 || j > m * 2)
         continue;
