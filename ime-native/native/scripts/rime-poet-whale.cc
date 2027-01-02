@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+
 #include <rime/candidate.h>
 #include <rime/config.h>
 #include <rime/dict/vocabulary.h>
@@ -31,12 +32,15 @@ static size_t ReadMaxCorrectionEdits(Config* config) {
       !enable_correction) {
     return 0;
   }
+  // WhaleIME 2026-11-30: 累计预算默认 3（与 script_translator 的 CorrMaxTotalEdits 一致）。
+  // 三误按本来就要 3 次编辑，预算 2 直接把目标词判死；旧排序下预算 3 的负结论见
+  // docs/pinyin-correction-debugging.md C19，改排序后双/单误按都更好（见 C20）。
   static const size_t budget = [] {
     const char* env = ::getenv("CORR_MAX_TOTAL_EDITS");
     if (!env)
-      return (size_t)2;
+      return (size_t)3;
     const int value = ::atoi(env);
-    return value >= 0 ? (size_t)value : (size_t)2;
+    return value >= 0 ? (size_t)value : (size_t)3;
   }();
   return budget;
 }
@@ -110,7 +114,7 @@ Poet::Poet(const Language* language, Config* config, Compare compare)
       compare_(compare),
       max_correction_edits_(ReadMaxCorrectionEdits(config)) {}
 
-Poet::~Poet() {}
+Poet::~Poet() = default;
 
 void Poet::PrintCorrectionStats() const {
   if (CorrStatsEnabled()) {
@@ -195,7 +199,7 @@ struct BeamSearch {
   }
 
   static const Line& BestLineInState(const State& final_state,
-                                     Poet::Compare compare) {
+                                     const Poet::Compare& compare) {
     const Line* best = nullptr;
     for (const auto& candidate : final_state) {
       if (!best || compare(*best, candidate.second)) {
@@ -214,17 +218,17 @@ struct DynamicProgramming {
   static size_t StateSize(const State&) { return 1; }
 
   static void ForEachCandidate(const State& state,
-                               Poet::Compare compare,
+                               Poet::Compare /*compare*/,
                                UpdateLineCandidate update) {
     update(state);
   }
 
-  static Line& BestLineToUpdate(State& state, const Line& new_line) {
+  static Line& BestLineToUpdate(State& state, const Line& /*new_line*/) {
     return state;
   }
 
-  static const Line& BestLineInState(const State& final_state,
-                                     Poet::Compare compare) {
+  static Line BestLineInState(const State& final_state,
+                              const Poet::Compare& /*compare*/) {
     return final_state;
   }
 };
@@ -243,6 +247,8 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
     const auto& source_state = states[start_pos];
     const auto update = [this, &states, &sv, start_pos, total_length,
                          &preceding_text](const Line& candidate) {
+      const string& context =
+          candidate.empty() ? preceding_text : candidate.context();
       for (const auto& ev : sv.second) {
         size_t end_pos = ev.first;
         if (start_pos == 0 && end_pos == total_length)
@@ -259,8 +265,6 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
             ++over_budget_lines_;
             continue;
           }
-          const string& context =
-              candidate.empty() ? preceding_text : candidate.context();
           double weight = candidate.weight +
                           Grammar::Evaluate(context, entry->text, entry->weight,
                                             is_rear, grammar_.get());
@@ -339,6 +343,8 @@ deque<an<Sentence>> Poet::MakeSentences(const WordGraph& graph,
       auto& target_state = states[end_pos];
 
       for (const auto& source_line : source_state) {
+        const string& context =
+            source_line.empty() ? preceding_text : source_line.context();
         for (const auto& entry : entries) {
           const size_t edits =
               source_line.correction_edits + entry->correction_distance;
@@ -346,11 +352,15 @@ deque<an<Sentence>> Poet::MakeSentences(const WordGraph& graph,
             ++over_budget_lines_;
             continue;
           }
-          const string& context =
-              source_line.empty() ? preceding_text : source_line.context();
           double weight = source_line.weight +
                           Grammar::Evaluate(context, entry->text, entry->weight,
                                             is_rear, grammar_.get());
+          // A full beam keeps earlier ties. A line below this cutoff also
+          // cannot improve any duplicate already in the beam.
+          if (!target_state.empty() && target_state.size() == beam_width &&
+              weight <= target_state.back().weight) {
+            continue;
+          }
           size_t new_hash = source_line.text_hash;
           for (char c : entry->text) {
             new_hash = new_hash * 31 + c;

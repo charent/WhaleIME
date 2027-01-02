@@ -10,6 +10,7 @@ import com.whale.ime.storage.WhaleDatabase
 import com.whale.ime.storage.entity.Clipboard
 import com.whale.ime.storage.entity.Phrase
 import com.whale.ime.storage.entity.StagedWord
+import com.whale.ime.storage.entity.UsedSymbol
 import com.whale.ime.storage.entity.UserWord
 import com.whale.ime.util.android.defaultSharedPreferences
 import kotlinx.serialization.json.Json
@@ -387,6 +388,50 @@ class UserDataBackupTest {
         assertThat(local.code).isEqualTo("gtc")
         assertThat(db.stagedWordDao().find("备份新增缓存")?.code).isEqualTo("bfx")
         assertThat(db.stagedWordDao().count()).isEqualTo(2)
+    }
+
+    // ---------------------------------------------------------------- 最近使用
+
+    @Test
+    fun `最近使用的表情符号默认勾选并导出恢复`() {
+        assertThat(BackupCategory.DefaultSelection).contains(BackupCategory.USED_SYMBOLS.id)
+        val now = System.currentTimeMillis()
+        db.usedSymbolDao().insertAll(
+            listOf(
+                UsedSymbol(symbol = "😀", type = "emoji", time = now),
+                UsedSymbol(symbol = "！", type = "symbol", time = now - 1000),
+            )
+        )
+        assertThat(UserDataBackup.stats().usedSymbols).isEqualTo(2)
+
+        val (bytes, manifest) = export(setOf(BackupCategory.USED_SYMBOLS.id))
+        assertThat(manifest.categories.keys).containsExactly(BackupCategory.USED_SYMBOLS.id)
+        assertThat(manifest.categories[BackupCategory.USED_SYMBOLS.id]).isEqualTo(2)
+        assertThat(entryNames(bytes)).contains("symbols/used_symbol.jsonl")
+
+        // 换机：清空后放入本地记录，OVERWRITE 应清掉它并恢复备份内容
+        db.usedSymbolDao().deleteAll()
+        db.usedSymbolDao().insert(UsedSymbol(symbol = "🙂", type = "emoji", time = now))
+        val result = UserDataBackup.import(
+            ByteArrayInputStream(bytes),
+            setOf(BackupCategory.USED_SYMBOLS.id),
+            mode = UserDataBackup.ImportMode.OVERWRITE,
+        ).getOrThrow()
+        assertThat(result.counts[BackupCategory.USED_SYMBOLS.id]).isEqualTo(2)
+        assertThat(db.usedSymbolDao().getAllSymbolEmoji().map { it.symbol }).containsExactly("😀")
+        assertThat(db.usedSymbolDao().getAllUsedSymbol().map { it.symbol }).containsExactly("！")
+
+        // MERGE 只补缺的，保留本地已有记录
+        db.usedSymbolDao().deleteAll()
+        db.usedSymbolDao().insert(UsedSymbol(symbol = "🙂", type = "emoji", time = now + 1000))
+        val merged = UserDataBackup.import(
+            ByteArrayInputStream(bytes),
+            setOf(BackupCategory.USED_SYMBOLS.id),
+            mode = UserDataBackup.ImportMode.MERGE,
+        ).getOrThrow()
+        assertThat(merged.counts[BackupCategory.USED_SYMBOLS.id]).isEqualTo(2)
+        assertThat(db.usedSymbolDao().getAllSymbolEmoji().map { it.symbol })
+            .containsExactly("🙂", "😀")
     }
 
     // ---------------------------------------------------------------- 设置项

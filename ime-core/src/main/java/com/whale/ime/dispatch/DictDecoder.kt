@@ -36,7 +36,19 @@ object DictDecoder {
          * 这类候选没有编码可看，用户看不出它从哪来，候选栏据此在气泡里标注来源。
          */
         val isClipboardSuggestion: Boolean = false,
-    )
+        /** 当前高亮候选的提交预览（三段式：已选 / 当前 / 剩余）；空串 = 不显示 */
+        val previewBefore: String = "",
+        val previewSelected: String = "",
+        val previewAfter: String = "",
+    ) {
+        /** 预览整串（分段组句时带上已确认的文字，与「已选 + 当前 + 剩余」一致） */
+        val previewText: String
+            get() = if (previewSelected.isEmpty()) {
+                ""
+            } else {
+                pickedSegmentText + previewBefore + previewSelected + previewAfter
+            }
+    }
 
     private val _candidateState = MutableStateFlow(CandidateState())
     val candidateState: StateFlow<CandidateState> = _candidateState.asStateFlow()
@@ -83,6 +95,11 @@ object DictDecoder {
         clipboardSuggestion: Boolean = false,
     ) {
         generation++
+        val preview = if (composing.isNotEmpty() && !clipboardSuggestion) {
+            runCatching { RimeEngine.candidatePreview }.getOrNull()
+        } else {
+            null
+        }
         _candidateState.value = CandidateState(
             candidates = list,
             generation = generation,
@@ -91,6 +108,9 @@ object DictDecoder {
             prefixRevision = _candidateState.value.prefixRevision,
             pickedSegmentText = pickedSegmentText,
             isClipboardSuggestion = clipboardSuggestion,
+            previewBefore = preview?.before ?: "",
+            previewSelected = preview?.selected ?: "",
+            previewAfter = preview?.after ?: "",
         )
     }
 

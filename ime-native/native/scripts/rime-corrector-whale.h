@@ -20,10 +20,10 @@
 #ifndef RIME_CORRECTOR_H_
 #define RIME_CORRECTOR_H_
 
-#include <rime/common.h>
-#include <rime/component.h>
 #include <rime/algo/algebra.h>
 #include <rime/algo/spelling.h>
+#include <rime/common.h>
+#include <rime/component.h>
 #include <rime/dict/prism.h>
 #include <rime/dict/vocabulary.h>
 
@@ -204,7 +204,7 @@ class RIME_DLL NearSearchCorrector : public Corrector {
 
 template <class... Cs>
 Corrector* CorrectorComponent::Combine(Cs... args) {
-  auto u = new Unified();
+  auto* u = new Unified();
   u->Add(args...);
   return u;
 }

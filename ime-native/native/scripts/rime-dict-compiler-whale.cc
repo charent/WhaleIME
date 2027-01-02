@@ -4,10 +4,14 @@
 //
 // 2011-11-27 GONG Chen <chen.sst@gmail.com>
 //
-#include <filesystem>
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <functional>
+#include <string_view>
+
 #include <rime/algo/algebra.h>
 #include <rime/algo/utilities.h>
 #include <rime/dict/corrector.h>
@@ -24,6 +28,127 @@
 
 namespace rime {
 
+namespace {
+
+// Receives the vocabulary before the table build releases it.
+using OnVocabularyReady = std::function<bool(const Vocabulary&)>;
+
+void BuildSyllableIdMap(const Syllabary& syllabary,
+                        map<string, SyllableId, std::less<>>* syllable_to_id) {
+  SyllableId syllable_id = 0;
+  for (const auto& syllable : syllabary) {
+    (*syllable_to_id)[syllable] = syllable_id++;
+  }
+}
+
+bool GetSyllableId(const map<string, SyllableId, std::less<>>& syllable_to_id,
+                   std::string_view syllable,
+                   SyllableId* id) {
+  auto it = syllable_to_id.find(syllable);
+  if (it == syllable_to_id.end()) {
+    LOG(ERROR) << "invalid syllable in dictionary entry: " << syllable;
+    return false;
+  }
+  *id = it->second;
+  return true;
+}
+
+double GetEntryWeight(double weight) {
+  return log(weight > 0 ? weight : DBL_EPSILON);
+}
+
+bool FillVocabulary(EntryCollector& collector,
+                    const map<string, SyllableId, std::less<>>& syllable_to_id,
+                    Vocabulary* vocabulary) {
+  vocabulary->text.reserve(collector.total_text_bytes);
+  vocabulary->entries.reserve(collector.entries.size());
+  size_t code_count = 0;
+  for (const auto& entry : collector.entries)
+    code_count += 1 + std::count(entry.code.begin(), entry.code.end(), ' ');
+  vocabulary->codes.reserve(code_count);
+
+  // Consume collected entries from the front so the deque can release its
+  // memory while the vocabulary grows.
+  vector<SyllableId> code;
+  while (!collector.entries.empty()) {
+    auto& entry = collector.entries.front();
+    code.clear();
+    std::string_view syllable;
+    for (SyllableIterator it(entry.code); it.Next(&syllable);) {
+      SyllableId syllable_id = 0;
+      if (!GetSyllableId(syllable_to_id, syllable, &syllable_id))
+        return false;
+      code.push_back(syllable_id);
+    }
+    if (!vocabulary->AddEntry(entry.text, code.data(), code.size(),
+                              GetEntryWeight(entry.weight))) {
+      return false;
+    }
+    collector.entries.pop_front();
+  }
+  return true;
+}
+
+void SortVocabulary(DictSettings* settings, Vocabulary* vocabulary) {
+  const bool sort_by_weight = settings->sort_order() != "original";
+  std::stable_sort(
+      vocabulary->entries.begin(), vocabulary->entries.end(),
+      [&, sort_by_weight](const Vocabulary::Entry& a,
+                          const Vocabulary::Entry& b) {
+        const SyllableId* a_code = vocabulary->code_of(a);
+        const SyllableId* b_code = vocabulary->code_of(b);
+        const size_t a_prefix =
+            std::min<size_t>(a.code_length, Code::kIndexCodeMaxLength);
+        const size_t b_prefix =
+            std::min<size_t>(b.code_length, Code::kIndexCodeMaxLength);
+        if (std::lexicographical_compare(a_code, a_code + a_prefix, b_code,
+                                         b_code + b_prefix))
+          return true;
+        if (std::lexicographical_compare(b_code, b_code + b_prefix, a_code,
+                                         a_code + a_prefix))
+          return false;
+        // Keep the exact index-length entries before the longer tail entries.
+        // Within each node, preserve the collected entry order.
+        const bool a_exact = a.code_length == a_prefix;
+        const bool b_exact = b.code_length == b_prefix;
+        if (a_exact != b_exact)
+          return a_exact;
+        if (sort_by_weight && a.weight != b.weight)
+          return a.weight > b.weight;
+        return false;
+      });
+}
+
+// Builds the table from the collected entries, letting the caller use the
+// vocabulary before the table build releases it.
+bool CompileTable(Table* table,
+                  EntryCollector& collector,
+                  DictSettings* settings,
+                  uint32_t dict_file_checksum,
+                  const OnVocabularyReady& on_vocabulary_ready) {
+  map<string, SyllableId, std::less<>> syllable_to_id;
+  BuildSyllableIdMap(collector.syllabary, &syllable_to_id);
+  Vocabulary vocabulary;
+  if (!FillVocabulary(collector, syllable_to_id, &vocabulary))
+    return false;
+  SortVocabulary(settings, &vocabulary);
+  // The table build releases the vocabulary before building the string table,
+  // so anything else that needs the entries runs first.
+  if (on_vocabulary_ready && !on_vocabulary_ready(vocabulary))
+    return false;
+  table->Remove();
+  if (!table->Build(collector.syllabary, vocabulary, collector.num_entries,
+                    dict_file_checksum)) {
+    return false;
+  }
+  // Save() builds the string table, the memory peak of a compile, so release
+  // the vocabulary now.
+  vocabulary = Vocabulary{};
+  return table->Save();
+}
+
+}  // namespace
+
 DictCompiler::DictCompiler(Dictionary* dictionary)
     : dict_name_(dictionary->name()),
       packs_(dictionary->packs()),
@@ -34,7 +159,7 @@ DictCompiler::DictCompiler(Dictionary* dictionary)
       target_resolver_(Service::instance().CreateStagingResourceResolver(
           {"target_file", "", ""})) {}
 
-DictCompiler::~DictCompiler() {}
+DictCompiler::~DictCompiler() = default;
 
 static bool load_dict_settings_from_file(DictSettings* settings,
                                          const path& dict_file) {
@@ -48,8 +173,8 @@ static bool get_dict_files_from_settings(vector<path>* dict_files,
                                          DictSettings& settings,
                                          ResourceResolver* source_resolver) {
   if (auto tables = settings.GetTables()) {
-    for (auto it = tables->begin(); it != tables->end(); ++it) {
-      string dict_name = As<ConfigValue>(*it)->str();
+    for (auto& it : *tables) {
+      string dict_name = As<ConfigValue>(it)->str();
       auto dict_file = source_resolver->ResolvePath(dict_name + ".dict.yaml");
       if (!std::filesystem::exists(dict_file)) {
         LOG(ERROR) << "source file '" << dict_file << "' does not exist.";
@@ -103,7 +228,9 @@ bool DictCompiler::Compile(const path& schema_file) {
   const auto& primary_table = tables_[0];
   if (primary_table->Exists() && primary_table->Load()) {
     if (build_table_from_source) {
-      rebuild_table = primary_table->dict_file_checksum() != dict_file_checksum;
+      rebuild_table =
+          primary_table->dict_file_checksum() != dict_file_checksum ||
+          !primary_table->IsStringTableAligned();
     } else {
       dict_file_checksum = primary_table->dict_file_checksum();
       LOG(INFO) << "reuse existing table: " << primary_table->file_path();
@@ -132,11 +259,10 @@ bool DictCompiler::Compile(const path& schema_file) {
             {"find_reverse_db", "", ".reverse.bin"}));
     ReverseDb reverse_db(resolver->ResolvePath(dict_name_));
     if (!reverse_db.Exists() || !reverse_db.Load() ||
-        reverse_db.dict_file_checksum() != dict_file_checksum) {
-      // WhaleIME：没有词库源（只有预编译 *.table.bin）时绝不能重建词表。
-      // 上游这里无条件置 rebuild_table，会让下面的 BuildTable 拿空词表跑一遍，
-      // 在部署目标目录写出一张空表（实测 62MB -> 3.5KB）；运行时用户目录优先，
-      // 空表盖掉共享目录的预编译表 —— 现象是「拼音串正常、候选一个都没有」。
+        reverse_db.dict_file_checksum() != dict_file_checksum ||
+        (build_table_from_source && !reverse_db.IsStringTableAligned())) {
+      // WhaleIME：没有词库源（只有预编译 *.table.bin）时不能重建词表，
+      // 否则会拿空词表写出空表并覆盖共享目录的预编译表（候选全空）。
       if (build_table_from_source) {
         rebuild_table = true;
       } else {
@@ -152,37 +278,25 @@ bool DictCompiler::Compile(const path& schema_file) {
     rebuild_prism = true;
   }
   Syllabary syllabary;
-  if (rebuild_table && dict_files.empty()) {
-    // WhaleIME：没有任何词库源时重编只能写出空表（见上面 reverse db 处的注释），
-    // kRebuildTable 选项打开、词表清单解析失败等情况也会走到这里。
-    LOG(WARNING) << "no dictionary source of '" << dict_name_
-                 << "'; keep prebuilt table";
-    rebuild_table = false;
-  }
   if (rebuild_table) {
     EntryCollector collector;
     if (!BuildTable(0, collector, &settings, dict_files, dict_file_checksum)) {
       return false;
     }
     syllabary = std::move(collector.syllabary);
-  } else {
-    // WhaleIME：上游只在词典带 import_tables（packs_ 非空）时才从旧表读音节表；
-    // 本项目各方案都只有预编译 table.bin、没有词库源，packs_ 恒为空，于是
-    // BuildPrism 拿不到音节表直接失败（speller/algebra 的 patch 永远落不了地）。
-    // table.bin 自带 syllabary chunk，这里无条件兜底，让 prism 能按新规则重建。
+  } else if (!packs_.empty()) {
     if (primary_table->Load() && primary_table->GetSyllabary(&syllabary))
       primary_table->Close();
     else
       LOG(WARNING) << "couldn't load syllabary from '" << schema_file << "'";
   }
-  if (rebuild_prism &&
-      !BuildPrism(schema_file, dict_file_checksum, schema_file_checksum)) {
+  if (rebuild_prism && !BuildPrism(schema_file, dict_file_checksum,
+                                   schema_file_checksum, syllabary)) {
     return false;
   }
-  for (int table_index = 1; table_index < tables_.size(); ++table_index) {
+  for (size_t table_index = 1; table_index < tables_.size(); ++table_index) {
     const auto& pack_name = packs_[table_index - 1];
     auto pack_table = tables_[table_index];
-    EntryCollector collector(std::move(syllabary));
     DictSettings settings;
     auto dict_file = source_resolver_->ResolvePath(pack_name + ".dict.yaml");
     if (!std::filesystem::exists(dict_file)) {
@@ -204,11 +318,15 @@ bool DictCompiler::Compile(const path& schema_file) {
                                       source_resolver_.get())) {
       continue;
     }
+    // Build the collector only after the early exits so `syllabary` stays
+    // available for the next pack when this one is skipped.
+    EntryCollector collector(std::move(syllabary));
     uint32_t pack_file_checksum =
         compute_dict_file_checksum(dict_file_checksum, dict_files, settings);
     bool rebuild_pack = true;
     if (pack_table->Exists() && pack_table->Load()) {
-      rebuild_pack = pack_table->dict_file_checksum() != pack_file_checksum;
+      rebuild_pack = pack_table->dict_file_checksum() != pack_file_checksum ||
+                     !pack_table->IsStringTableAligned();
     }
     if (rebuild_pack) {
       LOG(INFO) << "rebuilding pack '" << pack_name << "'";
@@ -229,7 +347,7 @@ bool DictCompiler::Compile(const path& schema_file) {
 
 static path relocate_target(const path& source_path,
                             ResourceResolver* target_resolver) {
-  auto resource_id = source_path.filename().u8string();
+  auto resource_id = source_path.filename().to_utf8_string();
   return target_resolver->ResolvePath(resource_id);
 }
 
@@ -251,61 +369,29 @@ bool DictCompiler::BuildTable(int table_index,
     dump_path.replace_extension(".txt");
     collector.Dump(dump_path);
   }
-  Vocabulary vocabulary;
-  // build .table.bin
-  {
-    map<string, SyllableId> syllable_to_id;
-    SyllableId syllable_id = 0;
-    for (const auto& s : collector.syllabary) {
-      syllable_to_id[s] = syllable_id++;
-    }
-    for (const auto& r : collector.entries) {
-      Code code;
-      for (const auto& s : r->raw_code) {
-        code.push_back(syllable_to_id[s]);
-      }
-      // release memory in time to reduce memory usage
-      RawCode().swap(r->raw_code);
-      auto ls = vocabulary.LocateEntries(code);
-      if (!ls) {
-        LOG(ERROR) << "Error locating entries in vocabulary.";
-        continue;
-      }
-      auto e = New<ShortDictEntry>();
-      e->code.swap(code);
-      e->text.swap(r->text);
-      e->weight = log(r->weight > 0 ? r->weight : DBL_EPSILON);
-      ls->push_back(e);
-    }
-    // release memory in time to reduce memory usage
-    vector<of<RawDictEntry>>().swap(collector.entries);
-    if (settings->sort_order() != "original") {
-      vocabulary.SortHomophones();
-    }
-    table->Remove();
-    if (!table->Build(collector.syllabary, vocabulary, collector.num_entries,
-                      dict_file_checksum) ||
-        !table->Save()) {
-      return false;
-    }
+
+  const bool primary_table = (table_index == 0);
+  OnVocabularyReady on_vocabulary_ready;
+  if (primary_table) {
+    on_vocabulary_ready = [&](const Vocabulary& vocabulary) {
+      return BuildReverseDb(settings, collector.syllabary, vocabulary,
+                            collector.stems, dict_file_checksum);
+    };
   }
-  // build reverse db for the primary table
-  if (table_index == 0 &&
-      !BuildReverseDb(settings, collector, vocabulary, dict_file_checksum)) {
-    return false;
-  }
-  return true;
+  return CompileTable(table.get(), collector, settings, dict_file_checksum,
+                      on_vocabulary_ready);
 }
 
 bool DictCompiler::BuildReverseDb(DictSettings* settings,
-                                  const EntryCollector& collector,
+                                  const Syllabary& syllabary,
                                   const Vocabulary& vocabulary,
+                                  const ReverseLookupTable& stems,
                                   uint32_t dict_file_checksum) {
   // build .reverse.bin
   auto target_path = target_resolver_->ResolvePath(dict_name_ + ".reverse.bin");
   ReverseDb reverse_db(target_path);
-  if (!reverse_db.Build(settings, collector.syllabary, vocabulary,
-                        collector.stems, dict_file_checksum) ||
+  if (!reverse_db.Build(settings, syllabary, vocabulary, stems,
+                        dict_file_checksum) ||
       !reverse_db.Save()) {
     LOG(ERROR) << "error building reversedb.";
     return false;
@@ -315,18 +401,25 @@ bool DictCompiler::BuildReverseDb(DictSettings* settings,
 
 bool DictCompiler::BuildPrism(const path& schema_file,
                               uint32_t dict_file_checksum,
-                              uint32_t schema_file_checksum) {
+                              uint32_t schema_file_checksum,
+                              const Syllabary& syllabary) {
   LOG(INFO) << "building prism...";
   auto target_path =
       relocate_target(prism_->file_path(), target_resolver_.get());
   prism_ = New<Prism>(target_path);
 
-  // get syllabary from primary table, which may not be rebuilt
-  Syllabary syllabary;
-  const auto& primary_table = tables_[0];
-  if (!primary_table->Load() || !primary_table->GetSyllabary(&syllabary) ||
-      syllabary.empty())
-    return false;
+  // reuse the in-memory syllabary when available; otherwise load it from the
+  // primary table, which may not have been rebuilt
+  Syllabary loaded_syllabary;
+  const Syllabary* syllables = &syllabary;
+  if (syllables->empty()) {
+    const auto& primary_table = tables_[0];
+    if (!primary_table->Load() ||
+        !primary_table->GetSyllabary(&loaded_syllabary) ||
+        loaded_syllabary.empty())
+      return false;
+    syllables = &loaded_syllabary;
+  }
   // apply spelling algebra and prepare corrections (if enabled)
   Script script;
   if (!schema_file.empty()) {
@@ -338,7 +431,7 @@ bool DictCompiler::BuildPrism(const path& schema_file,
     Projection p;
     auto algebra = config.GetList("speller/algebra");
     if (algebra && p.Load(algebra)) {
-      for (const auto& x : syllabary) {
+      for (const auto& x : *syllables) {
         script.AddSyllable(x);
       }
       if (!p.Apply(&script)) {
@@ -360,7 +453,7 @@ bool DictCompiler::BuildPrism(const path& schema_file,
       if (correction_->Exists()) {
         correction_->Remove();
       }
-      if (!correction_->Build(syllabary, &script,
+      if (!correction_->Build(*syllables, &script,
                          dict_file_checksum, schema_file_checksum) ||
           !correction_->Save()) {
         return false;
@@ -376,7 +469,7 @@ bool DictCompiler::BuildPrism(const path& schema_file,
   // build .prism.bin
   {
     prism_->Remove();
-    if (!prism_->Build(syllabary, script.empty() ? nullptr : &script,
+    if (!prism_->Build(*syllables, script.empty() ? nullptr : &script,
                        dict_file_checksum, schema_file_checksum) ||
         !prism_->Save()) {
       return false;

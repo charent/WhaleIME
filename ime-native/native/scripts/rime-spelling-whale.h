@@ -4,7 +4,7 @@
 //
 // 2012-01-17 GONG Chen <chen.sst@gmail.com>
 //
-// WhaleIME: 在 upstream 1.17 的 SpellingProperties 上补一个运行时字段
+// WhaleIME: 在 upstream 1.19.2 的 SpellingProperties 上补一个运行时字段
 // correction_distance（纠错边的「误按键数」）。字段不参与 prism 序列化
 // （SpellingDescriptor 里没有它），只在音节图的边上带着，供候选排序按
 // 「改了几个键」而不是「改写了几个字节」扣分，见
@@ -51,8 +51,8 @@ struct Spelling {
   Spelling() = default;
   Spelling(const string& _str) : str(_str) {}
 
-  bool operator==(const Spelling& other) { return str == other.str; }
-  bool operator<(const Spelling& other) { return str < other.str; }
+  bool operator==(const Spelling& other) const { return str == other.str; }
+  bool operator<(const Spelling& other) const { return str < other.str; }
 };
 
 }  // namespace rime

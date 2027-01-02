@@ -148,6 +148,15 @@ class Rime(fullCheck: Boolean) {
             return getRimeCandidates(offset, limit).asList()
         }
 
+        /**
+         * 当前组合的高亮候选提交预览（三段式：已选 / 当前高亮 / 剩余输入）。
+         *
+         * `selected` 为空（没有可高亮候选）时返回 null；调用方按需过滤回声候选。
+         */
+        @JvmStatic
+        fun getCandidatePreview(): RimeCandidatePreview? =
+            getRimeCandidatePreview().takeIf { it?.selected?.isNotEmpty() == true }
+
         @JvmStatic
         fun selectCandidate(index: Int): Boolean {
             return selectRimeCandidate(index).also {
@@ -232,6 +241,10 @@ class Rime(fullCheck: Boolean) {
         /** `api->candidate_list_from_index` + `candidate_list_next`：全量候选列表切片 */
         @JvmStatic
         external fun getRimeCandidates(offset: Int, limit: Int): Array<CandidateListItem>
+
+        /** `api->get_candidate_preview`：高亮候选的三段式提交预览 */
+        @JvmStatic
+        external fun getRimeCandidatePreview(): RimeCandidatePreview?
 
         @JvmStatic
         external fun getRimeAssociateList(key: String?): Array<String?>

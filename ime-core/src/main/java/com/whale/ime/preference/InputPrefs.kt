@@ -66,6 +66,23 @@ class Input(sharedPreferences: SharedPreferences) :
         R.string.chinese_association_date, "chinese_association_date_enable", true
     )
 
+    // 候选预览：拼音气泡与候选面板顶栏显示当前高亮候选的提交预览（已选 / 当前 / 剩余三段）
+    // 默认关闭，避免改变既有气泡的观感
+    val candidatePreview = switch(
+        R.string.candidate_preview,
+        "candidate_preview_enable",
+        false,
+        summary = R.string.candidate_preview_summary
+    )
+
+    // 中文方案里的英文候选（table_translator@english / @cn_en 的 when 条件组件开关）
+    val englishCandidates = switch(
+        R.string.english_candidates,
+        "english_candidates_enable",
+        true,
+        summary = R.string.english_candidates_summary
+    )
+
     val titleMixedInput = category(R.string.mixed_input_setting)
 
     // 中文 ↔ 数字交界处自动补一个空格（我买了3个 → 我买了 3 个）

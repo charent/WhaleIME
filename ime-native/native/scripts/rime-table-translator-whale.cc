@@ -8,22 +8,26 @@
 #include <boost/range/adaptor/reversed.hpp>
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <string_view>
+
 #include <utf8.h>
+
 #include <rime/candidate.h>
 #include <rime/common.h>
 #include <rime/composition.h>
 #include <rime/config.h>
 #include <rime/context.h>
-#include <rime/engine.h>
-#include <rime/schema.h>
-#include <rime/translation.h>
 #include <rime/dict/dictionary.h>
 #include <rime/dict/user_dictionary.h>
+#include <rime/engine.h>
 #include <rime/gear/charset_filter.h>
 #include <rime/gear/poet.h>
 #include <rime/gear/table_translator.h>
 #include <rime/gear/translator_commons.h>
 #include <rime/gear/unity_table_encoder.h>
+#include <rime/schema.h>
+#include <rime/translation.h>
 
 namespace rime {
 
@@ -134,9 +138,9 @@ an<Candidate> TableTranslation::Peek() {
     options_->comment_formatter().Apply(&comment);
   }
   bool incomplete = e->remaining_code_length != 0;
-  auto type = incomplete       ? "completion"
-              : is_user_phrase ? "user_table"
-                               : "table";
+  const auto* type = incomplete       ? "completion"
+                     : is_user_phrase ? "user_table"
+                                      : "table";
   auto phrase = New<Phrase>(language_, type, start_, end_, e);
   if (phrase) {
     phrase->set_comment(comment);
@@ -192,8 +196,8 @@ class LazyTableTranslation : public TableTranslation {
                        const string& preedit,
                        bool enable_user_dict);
   bool FetchUserPhrases(TableTranslator* translator);
-  virtual bool FetchMoreUserPhrases();
-  virtual bool FetchMoreTableEntries();
+  bool FetchMoreUserPhrases() override;
+  bool FetchMoreTableEntries() override;
 
  private:
   Dictionary* dict_;
@@ -222,7 +226,7 @@ LazyTableTranslation::LazyTableTranslation(TableTranslator* translator,
                        preedit),
       dict_(translator->dict()),
       blacklist_(&translator->blacklist()),
-      user_dict_(enable_user_dict ? translator->user_dict() : NULL),
+      user_dict_(enable_user_dict ? translator->user_dict() : nullptr),
       limit_(kInitialSearchLimit),
       user_dict_limit_(kInitialSearchLimit),
       lookup_code_(input) {
@@ -236,7 +240,7 @@ bool LazyTableTranslation::FetchUserPhrases(TableTranslator* translator) {
     return false;
   // fetch all exact match entries
   user_dict_->LookupWords(&uter_, input_, false, 0, &user_dict_key_);
-  auto encoder = translator->encoder();
+  auto* encoder = translator->encoder();
   if (encoder && encoder->loaded()) {
     encoder->LookupPhrases(&uter_, input_, false);
   }
@@ -344,11 +348,12 @@ TableTranslator::TableTranslator(const Ticket& ticket)
     config->GetInt(name_space_ + "/max_homographs", &max_homographs_);
     if (enable_sentence_ || sentence_over_completion_ ||
         contextual_suggestions_) {
-      poet_.reset(new Poet(language(), config, Poet::LeftAssociateCompare));
+      poet_ = std::make_unique<Poet>(language(), config,
+                                     Poet::LeftAssociateCompare);
     }
   }
   if (enable_encoder_ && user_dict_) {
-    encoder_.reset(new UnityTableEncoder(user_dict_.get()));
+    encoder_ = std::make_unique<UnityTableEncoder>(user_dict_.get());
     encoder_->Load(ticket);
   }
 }
@@ -493,12 +498,12 @@ string TableTranslator::GetPrecedingText(size_t start) const {
 
 class SentenceSyllabifier : public PhraseSyllabifier {
  public:
-  virtual Spans Syllabify(const Phrase* phrase);
+  Spans Syllabify(const Phrase* phrase) override;
 };
 
 Spans SentenceSyllabifier::Syllabify(const Phrase* phrase) {
   Spans result;
-  if (auto sentence = dynamic_cast<const Sentence*>(phrase)) {
+  if (const auto* sentence = dynamic_cast<const Sentence*>(phrase)) {
     size_t stop = sentence->start();
     result.AddVertex(stop);
     for (size_t len : sentence->word_lengths()) {
@@ -519,8 +524,8 @@ class SentenceTranslation : public Translation {
                       UserDictEntryCollector&& ucollector,
                       const string& input,
                       size_t start);
-  virtual bool Next();
-  virtual an<Candidate> Peek();
+  bool Next() override;
+  an<Candidate> Peek() override;
 
  protected:
   void PrepareSentence();
@@ -588,7 +593,7 @@ an<Candidate> SentenceTranslation::Peek() {
     code_length = r->first;
     entry = r->second.Peek();
   }
-  auto result = New<Phrase>(translator_ ? translator_->language() : NULL,
+  auto result = New<Phrase>(translator_ ? translator_->language() : nullptr,
                             is_user_phrase ? "user_table" : "table", start_,
                             start_ + code_length, entry);
   if (translator_) {
@@ -647,7 +652,7 @@ bool SentenceTranslation::PreferUserPhrase() const {
 }
 
 inline static size_t consume_trailing_delimiters(size_t pos,
-                                                 const string& input,
+                                                 std::string_view input,
                                                  const string& delimiters) {
   while (pos < input.length() && delimiters.find(input[pos]) != string::npos) {
     ++pos;
@@ -658,7 +663,7 @@ inline static size_t consume_trailing_delimiters(size_t pos,
 template <class Iter>
 inline static void collect_entries(DictEntryList& entries,
                                    Iter& iter,
-                                   int max_entries) {
+                                   size_t max_entries) {
   if (entries.size() < max_entries && !iter.exhausted()) {
     entries.push_back(iter.Peek());
     // alters iter if collecting more than 1 entries
@@ -679,10 +684,18 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
   hash_set<int> vertices = {0};
   for (size_t start_pos = 0; start_pos < input.length(); ++start_pos) {
     // find next reachable vertex in word graph
-    if (vertices.find(start_pos) == vertices.end())
+    if (!vertices.contains(start_pos))
       continue;
-    string active_input = input.substr(start_pos);
-    string active_key = active_input + ' ';
+    // A view suffices: the prefixes below are consumed synchronously by the
+    // dictionary lookups, so no temporary string has to be built for them.
+    std::string_view active_input(input);
+    active_input.remove_prefix(start_pos);
+    // The resume key comparison needs a NUL-terminated key with a trailing
+    // space; reserve once so appending it cannot reallocate.
+    string active_key;
+    active_key.reserve(active_input.size() + 1);
+    active_key.assign(active_input);
+    active_key += ' ';
     auto& same_start_pos = graph[start_pos];
     // lookup dictionaries
     if (user_dict_ && user_dict_->loaded()) {
@@ -691,12 +704,12 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
             consume_trailing_delimiters(len, active_input, delimiters_);
         size_t end_pos = start_pos + consumed_length;
         auto& homographs = same_start_pos[end_pos];
-        if (homographs.size() >= max_homographs_)
+        if (homographs.size() >= (size_t)max_homographs_)
           continue;
         DLOG(INFO) << "active input: " << active_input << "[0, " << len << ")";
         UserDictEntryIterator uter;
         string resume_key;
-        string key = active_input.substr(0, len);
+        string key(active_input.substr(0, len));
         user_dict_->LookupWords(&uter, key, false, 0, &resume_key);
         if (filter_by_charset) {
           uter.AddFilter(CharsetFilter::FilterDictEntry);
@@ -734,7 +747,7 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
         DLOG(INFO) << "active input: " << active_input << "[0, " << len << ")";
         UserDictEntryIterator uter;
         string resume_key;
-        string key = active_input.substr(0, len);
+        string key(active_input.substr(0, len));
         encoder_->LookupPhrases(&uter, key, false, 0, &resume_key);
         if (filter_by_charset) {
           uter.AddFilter(CharsetFilter::FilterDictEntry);
@@ -762,7 +775,7 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
     }
     if (dict_ && dict_->loaded()) {
       vector<Prism::Match> matches;
-      dict_->prism()->CommonPrefixSearch(input.substr(start_pos), &matches);
+      dict_->prism()->CommonPrefixSearch(active_input, &matches);
       if (matches.empty())
         continue;
       for (const auto& m : boost::adaptors::reverse(matches)) {
@@ -772,7 +785,7 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
             consume_trailing_delimiters(m.length, active_input, delimiters_);
         size_t end_pos = start_pos + consumed_length;
         auto& homographs = same_start_pos[end_pos];
-        if (homographs.size() >= max_homographs_)
+        if (homographs.size() >= (size_t)max_homographs_)
           continue;
         DictEntryIterator iter;
         dict_->LookupWords(&iter, active_input.substr(0, m.length), false, 0,

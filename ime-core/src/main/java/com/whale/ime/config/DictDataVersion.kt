@@ -67,5 +67,15 @@ object DictDataVersion {
     //           生僻字权重只有 0~4，天然排在常用字之后（xi 下约第 80~90 名，不再抢首选）。
     //           代价：字表多 43326 + 56451 条，pinyin.table.bin 59.6MB -> 60.5MB；
     //           pinyin / t9_pinyin / t14_pinyin 三份 prism 重编（音节集合变宽）。
-    const val CURRENT_RIME_DICT_DATA_VERSIOM = 202612121700
+    // 202701021210：librime 升级到 1.19.2。prism 格式从 4.0 升到 5.0（metadata 增加
+    //           max_key_length），1.17 编出的 prism 会被直接拒绝加载（日志
+    //           「prism format 4 is too old. upgrading to 5」），表现为有拼音串、零候选。
+    //           用 1.19.2 的 rime_deployer 重编全部 table/prism（pinyin / t9 / t14 /
+    //           english / stroke / double_pinyin_*），并补随包 pinyin/english/stroke
+    //           的 reverse.bin —— 设备端重部署（改纠错/模糊音）时缺 reverse.bin 会让
+    //           上游 dict_compiler 判定词表要重建，无词库源时写出空词表。
+    // 202701021800：pinyin 与 6 个双拼 schema 的 table_translator@english / @cn_en 挂上
+    //           librime 1.18.0 的 when: english_candidates 条件组件（源文件与 build 副本
+    //           两处同步改），由 InputPrefs.englishCandidates 经 Rime.setOption 运行时开关。
+    const val CURRENT_RIME_DICT_DATA_VERSIOM = 202701021800
 }

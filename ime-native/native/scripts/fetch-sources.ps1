@@ -1,4 +1,4 @@
-# 下载 librime 1.17.0 及其全部第三方依赖源码
+# 下载 librime 1.19.2（版本号见 rime-version.ps1）及其全部第三方依赖源码
 #
 # 用法：pwsh -File scripts\fetch-sources.ps1
 #
@@ -9,6 +9,7 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+. (Join-Path $PSScriptRoot 'rime-version.ps1')
 
 # 代理：默认读 HTTPS_PROXY / HTTP_PROXY 环境变量（如 http://127.0.0.1:10808）
 $Proxy = $env:HTTPS_PROXY; if (-not $Proxy) { $Proxy = $env:HTTP_PROXY }
@@ -21,7 +22,7 @@ New-Item -ItemType Directory -Force -Path $Dl, $Src | Out-Null
 
 # name -> @(url, archive, dir)
 $Sources = @(
-  @{ Name = 'librime';   Url = 'https://codeload.github.com/rime/librime/tar.gz/refs/tags/1.17.0';        Archive = 'librime-1.17.0.tar.gz';        Dir = 'librime-1.17.0' },
+  @{ Name = 'librime';   Url = "https://codeload.github.com/rime/librime/tar.gz/refs/tags/$RimeVersion"; Archive = "librime-$RimeVersion.tar.gz"; Dir = $RimeDirName },
   @{ Name = 'marisa';    Url = 'https://codeload.github.com/s-yata/marisa-trie/tar.gz/refs/tags/v0.3.1';   Archive = 'marisa-trie-0.3.1.tar.gz';      Dir = 'marisa-trie-0.3.1' },
   @{ Name = 'yaml-cpp';  Url = 'https://codeload.github.com/jbeder/yaml-cpp/tar.gz/refs/tags/0.8.0';        Archive = 'yaml-cpp-0.8.0.tar.gz';         Dir = 'yaml-cpp-0.8.0' },
   @{ Name = 'leveldb';   Url = 'https://codeload.github.com/google/leveldb/tar.gz/refs/tags/1.23';          Archive = 'leveldb-1.23.tar.gz';           Dir = 'leveldb-1.23' },

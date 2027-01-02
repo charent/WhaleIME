@@ -28,7 +28,7 @@
 | 展示/交互 | `ime-core/.../engine/RimeEngine.kt`、`ime-ui/.../compose/KeyDispatcher.kt`、`ime-ui/.../compose/keyboard/CandidatesPanel.kt` | 读音栏、分段选择、联想、面板进出 |
 
 补丁由 `ime-native/native/scripts/apply-rime-patches.ps1` 覆盖进源码树
-（`ime-native/native/native-build/src/librime-1.17.0`），该目录是 gitignore 的临时树，
+（`ime-native/native/native-build/src/librime-1.19.2`），该目录是 gitignore 的临时树，
 **直接改它会在下次构建时被覆盖**。
 
 ---

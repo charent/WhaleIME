@@ -10,7 +10,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <queue>
+#include <string_view>
+
 #include <boost/range/adaptor/reversed.hpp>
+
 #include <rime/algo/syllabifier.h>
 #include <rime/dict/corrector.h>
 #include <rime/dict/prism.h>
@@ -88,8 +91,7 @@ static size_t CorrMaxCorrectionsPerDistance() {
 }
 
 using Vertex = pair<size_t, SpellingType>;
-using VertexQueue =
-    std::priority_queue<Vertex, vector<Vertex>, std::greater<Vertex>>;
+using VertexQueue = std::priority_queue<Vertex, vector<Vertex>, std::greater<>>;
 
 // 權重階梯：
 // 1. 全拼：用戶完整輸入了所有編碼。Penalty = 0
@@ -180,6 +182,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   // 边这一层已经明确「Don't care correction edges」，顶点这一层必须同步豁免。
   set<size_t> correction_end_positions;
   VertexQueue queue;
+  vector<Prism::Match> matches;
   queue.push(Vertex{0, kNormalSpelling});  // start
 
   while (!queue.empty()) {
@@ -187,17 +190,11 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     queue.pop();
     size_t current_pos = vertex.first;
 
-    // record a visit to the vertex
-    if (graph->vertices.find(current_pos) == graph->vertices.end()) {
-      graph->vertices.insert(vertex);  // preferred spelling type comes first
-    } else {
-      //      graph->vertices[current_pos] =
-      //          std::min(vertex.second, graph->vertices[current_pos]);
+    // The preferred spelling type comes first.
+    if (!graph->vertices.insert(vertex).second)
       continue;  // discard worse spelling types
-    }
 
-    if (current_pos > farthest)
-      farthest = current_pos;
+    farthest = std::max(current_pos, farthest);
 
     // consume leading delimiters
     size_t begin_pos = current_pos;
@@ -210,9 +207,27 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     // 精确匹配和纠错匹配共用同一图边构建流程，但纠错只展开声明的实际音节。
     vector<Prism::Match> exact_matches;
     vector<SyllableMatch> matches;
-    auto current_input = input.substr(begin_pos);
+    std::string_view current_input(input.data() + begin_pos,
+                                   input.length() - begin_pos);
     double t0 = stats ? CorrNowMs() : 0;
-    prism.CommonPrefixSearch(current_input, &exact_matches);
+    if (canonicalizer_) {
+      const size_t limit =
+          (std::min)(current_input.length(), prism.max_key_length());
+      string syllable;
+      syllable.reserve(limit);
+      for (size_t len = 1; len <= limit; ++len) {
+        // TODO: 須重構 Calculus 爲寫入時複製以避免複製子串.
+        syllable.assign(current_input.substr(0, len));
+        canonicalizer_->Apply(&syllable);
+        // 重排打破了前綴單調性, 故不能用前綴下行搜索, 改爲每次步進精確查詢.
+        int value = -1;
+        if (prism.GetValue(syllable, &value)) {
+          exact_matches.emplace_back(Prism::Match{value, len});
+        }
+      }
+    } else {
+      prism.CommonPrefixSearch(current_input, &exact_matches);
+    }
     for (const auto& m : exact_matches)
       matches.push_back({m.value, -1, (size_t)m.length, 0, 0});
     if (stats) {
@@ -222,7 +237,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     if (corrector_) {
       Corrections corrections;
       t0 = stats ? CorrNowMs() : 0;
-      corrector_->ToleranceSearch(prism, current_input, &corrections,
+      corrector_->ToleranceSearch(prism, string{current_input}, &corrections,
                                   kCorrectionTolerance);
       if (stats) {
         t_corr += CorrNowMs() - t0;
@@ -401,7 +416,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   SpellingType last_type =
       (std::max)(graph->vertices[farthest], kFuzzySpelling);
   for (int i = farthest - 1; i >= 0; --i) {
-    if (graph->vertices.find(i) == graph->vertices.end())
+    if (!graph->vertices.contains(i))
       continue;
     if (i == (int)farthest_exact && farthest_exact < farthest) {
       // 保留精确前沿顶点（其出边由后面的补全补上）
@@ -411,7 +426,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     for (auto j = graph->edges[i].begin(); j != graph->edges[i].end();) {
       if (good.find(j->first) == good.end()) {
         // not connected
-        graph->edges[i].erase(j++);
+        j = graph->edges[i].erase(j);
         continue;
       }
       // remove disqualified syllables (eg. matching abbreviated spellings)
@@ -423,15 +438,14 @@ int Syllabifier::BuildSyllableGraph(const string& input,
           continue;  // Don't care correction edges
         }
         if (k->second.type > last_type) {
-          j->second.erase(k++);
+          k = j->second.erase(k);
         } else {
-          if (k->second.type < edge_type)
-            edge_type = k->second.type;
+          edge_type = std::min(k->second.type, edge_type);
           ++k;
         }
       }
       if (j->second.empty()) {
-        graph->edges[i].erase(j++);
+        j = graph->edges[i].erase(j);
       } else {
         if (edge_type < kAbbreviation)
           CheckOverlappedSpellings(graph, i, j->first);
@@ -483,7 +497,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
     const size_t kExpandSearchLimit = 512;
     vector<Prism::Match> keys;
     double t0 = stats ? CorrNowMs() : 0;
-    prism.ExpandSearch(input.substr(farthest_exact), &keys,
+    prism.ExpandSearch(std::string_view(input).substr(farthest_exact), &keys,
                        kExpandSearchLimit);
     if (stats)
       t_expand += CorrNowMs() - t0;
@@ -568,7 +582,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
 void Syllabifier::CheckOverlappedSpellings(SyllableGraph* graph,
                                            size_t start,
                                            size_t end) {
-  if (!graph || graph->edges.find(start) == graph->edges.end())
+  if (!graph || !graph->edges.contains(start))
     return;
   // if "Z" = "YX", mark the vertex between Y and X an ambiguous syllable joint
   auto& y_end_vertices(graph->edges[start]);
@@ -578,7 +592,7 @@ void Syllabifier::CheckOverlappedSpellings(SyllableGraph* graph,
     if (joint >= end)
       break;
     // test X
-    if (graph->edges.find(joint) == graph->edges.end())
+    if (!graph->edges.contains(joint))
       continue;
     auto& x_end_vertices(graph->edges[joint]);
     for (auto& x : x_end_vertices) {

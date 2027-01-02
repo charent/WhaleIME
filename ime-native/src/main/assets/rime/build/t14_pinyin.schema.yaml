@@ -1,10 +1,10 @@
 __build_info:
-  rime_version: 1.17.0
+  rime_version: 1.19.2
   timestamps:
-    default: 1797067527
-    default.custom: 0
-    t14_pinyin.custom: 0
-    t14_pinyin.schema: 1795232327
+    default: "file-time-v1:1/1000000000:1798862846:831000000"
+    default.custom: missing
+    t14_pinyin.custom: missing
+    t14_pinyin.schema: "file-time-v1:1/1000000000:1795232327:0"
 emoji:
   inherit_comment: false
   opencc_config: emoji.json

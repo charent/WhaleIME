@@ -76,8 +76,8 @@ import kotlinx.coroutines.withContext
 /**
  * 数据备份与恢复。
  *
- * - 导出的内容按分类勾选：默认只有「用户词典 + 自动学习词 + 待学习缓存 + 剪贴板历史」，
- *   一键全选会连设置项（逐组）、常用语、符号、主题一起带上；
+ * - 导出的内容按分类勾选：默认只有「用户词典 + 自动学习词 + 待学习缓存 + 剪贴板历史 +
+ *   最近使用的表情、符号」，一键全选会连设置项（逐组）、常用语、侧边符号、主题一起带上；
  * - 导入先读包内 manifest，只列出这个包里真的有的分类，默认覆盖（可切合并）；
  * - Rime 自学习词库在高级区：它不可按词条合并、恢复后必须重启。
  */
@@ -258,6 +258,12 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     onCheckedChange = { selected = selected.toggle(BackupCategory.CLIPBOARD.id, it) },
                 )
                 SettingCheckRow(
+                    title = string(BackupCategory.USED_SYMBOLS.title),
+                    summary = context.getString(R.string.backup_count_items, stats.usedSymbols),
+                    checked = BackupCategory.USED_SYMBOLS.id in selected,
+                    onCheckedChange = { selected = selected.toggle(BackupCategory.USED_SYMBOLS.id, it) },
+                )
+                SettingCheckRow(
                     title = string(BackupCategory.PHRASE.title),
                     summary = context.getString(R.string.backup_count_items, stats.phrases),
                     checked = BackupCategory.PHRASE.id in selected,
@@ -268,7 +274,6 @@ fun BackupSettingsScreen(onBack: () -> Unit) {
                     summary = context.getString(
                         R.string.backup_symbols_summary,
                         stats.sideSymbols,
-                        stats.usedSymbols,
                     ),
                     checked = BackupCategory.SYMBOLS.id in selected,
                     onCheckedChange = { selected = selected.toggle(BackupCategory.SYMBOLS.id, it) },

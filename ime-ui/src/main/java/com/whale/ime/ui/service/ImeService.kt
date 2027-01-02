@@ -146,6 +146,7 @@ class ImeService : InputMethodService() {
     override fun onStartInput(editorInfo: EditorInfo?, restarting: Boolean) {
         super.onStartInput(editorInfo, restarting)
         currentEditorInfo = editorInfo
+        syncPrivateInput(editorInfo)
         NormalWordLearningManager.breakContext()
         // 回车键「聊天发送」策略：每个输入会话都按新编辑框重算（null 时清空，避免沿用上一个框）
         EnterKeyPolicy.update(editorInfo)
@@ -159,6 +160,7 @@ class ImeService : InputMethodService() {
     }
 
     override fun onStartInputView(editorInfo: EditorInfo, restarting: Boolean) {
+        syncPrivateInput(editorInfo)
         // 键盘每次弹出都是一次「进程活着」的机会：补做后台期间被冻结/回收而没做的剪贴板到期结算
         runCatching { ClipboardExpiry.touch() }
         composeRoot?.let { root ->
@@ -177,6 +179,12 @@ class ImeService : InputMethodService() {
         SmartSpacing.invalidate()
         if (!restarting) prevSnapshot()
         super.onStartInputView(editorInfo, restarting)
+    }
+
+    override fun onFinishInput() {
+        // 会话结束即退出隐私态：引擎里的 private_mode 不能遗留到下一个普通输入框
+        RimeEngine.setPrivateInput(false)
+        super.onFinishInput()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -679,8 +687,15 @@ class ImeService : InputMethodService() {
      * 很多 App 的自定义输入框上报的是 TYPE_NULL，一刀切会让这些常用场景整个失效；
      * 读不到光标前文本时判定本来就会自动放弃，不需要靠类型兜底。
      */
-    private fun isPasswordEditor(): Boolean {
-        val info = currentEditorInfo ?: return false
+    /** 密码框或宿主声明不参与个性化学习的输入框：两条学习通路（app 词库 + librime userdb）都要停 */
+    private fun syncPrivateInput(info: EditorInfo?) {
+        RimeEngine.setPrivateInput(isPasswordEditor(info) || !allowsPersonalizedLearning(info))
+    }
+
+    private fun isPasswordEditor(): Boolean = isPasswordEditor(currentEditorInfo)
+
+    private fun isPasswordEditor(info: EditorInfo?): Boolean {
+        if (info == null) return false
         val type = info.inputType
         if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
         return when (type and InputType.TYPE_MASK_VARIATION) {
@@ -693,8 +708,10 @@ class ImeService : InputMethodService() {
     }
 
     /** 宿主声明了不参与个性化学习（如无痕/私密输入框）时不采集普通上屏词 */
-    private fun allowsPersonalizedLearning(): Boolean {
-        val info = currentEditorInfo ?: return true
+    private fun allowsPersonalizedLearning(): Boolean = allowsPersonalizedLearning(currentEditorInfo)
+
+    private fun allowsPersonalizedLearning(info: EditorInfo?): Boolean {
+        if (info == null) return true
         return info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING == 0
     }
 

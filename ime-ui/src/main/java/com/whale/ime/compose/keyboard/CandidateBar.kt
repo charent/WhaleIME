@@ -112,6 +112,8 @@ fun CandidateBar(
     } else {
         composingDisplay
     }
+    // 候选预览：当前高亮候选将上屏的文本（已选 / 当前 / 剩余），与编码并排展示
+    val previewDisplay = if (candidateState.isClipboardSuggestion) "" else candidateState.previewText
     val hasContent = candidateState.candidates.isNotEmpty() || composingDisplay.isNotEmpty()
     val branch = when {
         keyboardType == KeyboardManager.KeyboardType.SYMBOL -> BarBranch.SymbolMenu
@@ -130,9 +132,10 @@ fun CandidateBar(
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 拼音气泡：只落在透明条内，绝不画到候选行上
-        if (branch == BarBranch.Candidate && bubbleText.isNotEmpty()) {
+        if (branch == BarBranch.Candidate && (bubbleText.isNotEmpty() || previewDisplay.isNotEmpty())) {
             ComposingBubble(
                 text = bubbleText,
+                preview = previewDisplay,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
@@ -424,7 +427,7 @@ private fun CandidateRow(
  * 纯文字压上去不可读。底色取功能键色 92% 不透明，与候选胶囊同一套色阶。
  */
 @Composable
-private fun ComposingBubble(text: String, modifier: Modifier = Modifier) {
+private fun ComposingBubble(text: String, preview: String = "", modifier: Modifier = Modifier) {
     val palette = LocalImePalette.current
     val env = remember { Environment.instance }
     Box(modifier, contentAlignment = Alignment.BottomStart) {
@@ -435,16 +438,34 @@ private fun ComposingBubble(text: String, modifier: Modifier = Modifier) {
                 .background(palette.functionKey.copy(alpha = 0.92f))
                 .padding(horizontal = 8.dp, vertical = 1.dp),
         ) {
-            Text(
-                text = text,
-                color = palette.muted,
-                style = TextStyle(
-                    fontSize = env.composingTextSize.sp,
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (text.isNotEmpty()) {
+                    Text(
+                        text = text,
+                        color = palette.muted,
+                        style = TextStyle(
+                            fontSize = env.composingTextSize.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (preview.isNotEmpty()) {
+                    if (text.isNotEmpty()) Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = preview,
+                        color = palette.onSurface,
+                        style = TextStyle(
+                            fontSize = env.composingTextSize.sp,
+                            fontWeight = FontWeight.Medium,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

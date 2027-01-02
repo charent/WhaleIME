@@ -9,8 +9,10 @@
 #define RIME_VOCABULARY_H_
 
 #include <stdint.h>
-#include <rime_api.h>
+#include <string_view>
+
 #include <rime/common.h>
+#include <rime_api.h>
 
 namespace rime {
 
@@ -24,7 +26,7 @@ class Code : public vector<SyllableId> {
   Code(const Code::const_iterator& begin, const Code::const_iterator& end)
       : vector<SyllableId>(begin, end) {}
 
-  static const size_t kIndexCodeMaxLength = 3;
+  static constexpr size_t kIndexCodeMaxLength = 3;
 
   bool operator<(const Code& other) const;
   bool operator==(const Code& other) const;
@@ -32,15 +34,6 @@ class Code : public vector<SyllableId> {
   void CreateIndex(Code* index_code);
 
   string ToString() const;
-};
-
-struct ShortDictEntry {
-  string text;
-  Code code;  // multi-syllable code from prism
-  double weight = 0.0;
-
-  ShortDictEntry() = default;
-  bool operator<(const ShortDictEntry& other) const;
 };
 
 struct DictEntry {
@@ -53,27 +46,22 @@ struct DictEntry {
   // 全碼匹配長度積分，記錄該詞條對應的路徑中，屬於「全拼」部分的字符總長度
   double quality_len = 0.0;
   int commit_count = 0;
-  int remaining_code_length = 0;
-  int matching_code_size = 0;
+  unsigned int remaining_code_length = 0;
+  unsigned int matching_code_size = 0;
   // WhaleIME: 当前输入区间内，最佳编码路径的累计误按数。
   // 运行时字段，不参与 table/userdb 序列化；精确词条和其他 translator 保持 0。
   size_t correction_distance = 0;
 
   DictEntry() = default;
-  ShortDictEntry ToShort() const { return {text, code, weight}; }
   bool IsExactMatch() const {
-    return matching_code_size == 0 || matching_code_size == code.size();
+    return matching_code_size == 0 ||
+           static_cast<size_t>(matching_code_size) == code.size();
   }
   bool IsPredictiveMatch() const {
-    return matching_code_size != 0 && matching_code_size < code.size();
+    return matching_code_size != 0 &&
+           static_cast<size_t>(matching_code_size) < code.size();
   }
   bool operator<(const DictEntry& other) const;
-};
-
-class ShortDictEntryList : public vector<of<ShortDictEntry>> {
- public:
-  void Sort();
-  void SortRange(size_t start, size_t count);
 };
 
 class DictEntryList : public vector<of<DictEntry>> {
@@ -93,21 +81,53 @@ class RIME_DLL DictEntryFilterBinder {
   DictEntryFilter filter_;
 };
 
-class Vocabulary;
+// Build-time compact vocabulary, shared by single-syllable and multi-syllable
+// dictionaries. A single-syllable dictionary is simply the case where every
+// code is one syllable long.
+//
+// Entries must be ordered by their table index code (the first
+// Code::kIndexCodeMaxLength syllables) and then by homophone order: the table
+// index is built by scanning contiguous ranges.
+struct Vocabulary {
+  // Build-time representation of one dictionary entry.
+  //
+  // Text and codes live in blobs owned by Vocabulary, so an entry only holds
+  // offsets. Both offsets are 32-bit, which bounds one compile to 4 GiB of
+  // entry text and 4 billion syllables.
+  struct Entry {
+    uint32_t text_offset = 0;
+    uint32_t text_length = 0;
+    uint32_t code_offset = 0;
+    uint32_t code_length = 0;
+    double weight = 0.0;
+  };
 
-struct VocabularyPage {
-  ShortDictEntryList entries;
-  an<Vocabulary> next_level;
-};
+  string text;
+  vector<SyllableId> codes;
+  vector<Entry> entries;
 
-class Vocabulary : public map<int, VocabularyPage> {
- public:
-  ShortDictEntryList* LocateEntries(const Code& code);
-  void SortHomophones();
+  std::string_view text_of(const Entry& entry) const {
+    return std::string_view(text.data() + entry.text_offset, entry.text_length);
+  }
+
+  const SyllableId* code_of(const Entry& entry) const {
+    return codes.data() + entry.code_offset;
+  }
+
+  // Appends one entry. Fails when the blobs outgrow the 32-bit offsets, or when
+  // the code is empty.
+  RIME_DLL bool AddEntry(std::string_view entry_text,
+                         const SyllableId* code,
+                         size_t code_length,
+                         double weight);
+
+  // Checks that every entry points inside the text and code blobs.
+  bool Validate() const;
 };
 
 // word -> { code, ... }
-using ReverseLookupTable = hash_map<string, set<string>>;
+using ReverseLookupTable =
+    hash_map<string, set<string>, StringHash, std::equal_to<>>;
 
 }  // namespace rime
 

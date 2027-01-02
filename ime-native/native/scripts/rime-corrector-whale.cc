@@ -6,6 +6,7 @@
 //
 
 #include "corrector.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -107,7 +108,7 @@ Script SymDeleteCollector::Collect(size_t edit_distance) {
   // TODO: specifically for 1 length str
   Script script;
 
-  for (auto& v : syllabary_) {
+  for (const auto& v : syllabary_) {
     DFSCollect(v, v, edit_distance, script);
   }
 
@@ -145,10 +146,10 @@ void EditDistanceCorrector::ToleranceSearch(const Prism& prism,
     if (res_val == -2)
       return false;
     if (res_val >= 0) {
+      const auto current_input = key.substr(0, point);
       for (auto accessor = QuerySpelling(res_val); !accessor.exhausted();
            accessor.Next()) {
         auto origin = accessor.properties().tips;
-        auto current_input = key.substr(0, point);
         if (origin == current_input) {
           continue;  // early termination: this comparison is O(n)
         }
@@ -226,7 +227,7 @@ Distance EditDistanceCorrector::LevenshteinDistance(const std::string& s1,
 
   auto column_start = (decltype(s1len))1;
 
-  auto column = new decltype(s1len)[s1len + 1];
+  auto* column = new decltype(s1len)[s1len + 1];
   std::iota(column + column_start - 1, column + s1len + 1, column_start - 1);
 
   for (auto x = column_start; x <= s2len; x++) {
@@ -250,10 +251,11 @@ Distance EditDistanceCorrector::LevenshteinDistance(const std::string& s1,
 Distance EditDistanceCorrector::RestrictedDistance(const std::string& s1,
                                                    const std::string& s2,
                                                    Distance threshold) {
-  auto len1 = s1.size(), len2 = s2.size();
+  auto len1 = s1.size();
+  auto len2 = s2.size();
   vector<size_t> d((len1 + 1) * (len2 + 1));
 
-  auto index = [len1, len2](size_t i, size_t j) { return i * (len2 + 1) + j; };
+  auto index = [len2](size_t i, size_t j) { return i * (len2 + 1) + j; };
 
   d[0] = 0;
   for (size_t i = 1; i <= len1; ++i)
@@ -264,9 +266,10 @@ Distance EditDistanceCorrector::RestrictedDistance(const std::string& s1,
   for (size_t i = 1; i <= len1; ++i) {
     auto min_d = threshold + 1;
     for (size_t j = 1; j <= len2; ++j) {
-      d[index(i, j)] = (std::min)(
-          {d[index(i - 1, j)] + 2, d[index(i, j - 1)] + 2,
-           d[index(i - 1, j - 1)] + SubstCost(s1[i - 1], s2[j - 1])});
+      d[index(i, j)] =
+          (std::min)({d[index(i - 1, j)] + 2, d[index(i, j - 1)] + 2,
+                      d[index(i - 1, j - 1)] +
+                          SubstCost(s1[i - 1], s2[j - 1])});
       if (i > 1 && j > 1 && s1[i - 2] == s2[j - 1] && s1[i - 1] == s2[j - 2]) {
         d[index(i, j)] = (std::min)(d[index(i, j)], d[index(i - 2, j - 2)] + 2);
       }
@@ -284,7 +287,7 @@ bool EditDistanceCorrector::Build(const Syllabary& syllabary,
                                   uint32_t schema_file_checksum) {
   Syllabary correct_syllabary;
   if (script && !script->empty()) {
-    for (auto& v : *script) {
+    for (const auto& v : *script) {
       correct_syllabary.insert(v.first);
     }
   } else {
@@ -719,7 +722,7 @@ CorrectorComponent::CorrectorComponent()
     : resolver_(Service::instance().CreateDeployedResourceResolver(
           {"corrector", "", ".correction.bin"})) {}
 
-Corrector* CorrectorComponent::Create(const Ticket& ticket) noexcept {
+Corrector* CorrectorComponent::Create(const Ticket& /*ticket*/) noexcept {
   // Don't use edit distance based correction for now.
 #if 0
   if (!ticket.schema) return nullptr;

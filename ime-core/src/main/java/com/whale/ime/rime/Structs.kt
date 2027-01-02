@@ -46,6 +46,18 @@ data class RimeCommit(
     val commitText: String = "",
 )
 
+/**
+ * `get_candidate_preview` 的三段式提交预览（1.18.0 新增）。
+ *
+ * 字段名不可改：JNI 按构造签名 `(String, String, String)V` 反查。
+ */
+@Keep
+data class RimeCandidatePreview(
+    val before: String = "",
+    val selected: String = "",
+    val after: String = "",
+)
+
 @Keep
 data class RimeContext(
     val composition: RimeComposition? = null,
