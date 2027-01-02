@@ -98,6 +98,12 @@ object RimeEngine {
 
     var showComposition: String = "" // 候选词上方展示的拼音
     var preCommitText: String = "" // 待提交的文字
+
+    /** 当前组合的三段式提交预览（已选 / 当前高亮 / 剩余）；关设置、无候选或回声候选时为 null */
+    data class CandidatePreview(val before: String, val selected: String, val after: String)
+
+    var candidatePreview: CandidatePreview? = null
+        private set
     /** 本次联想候选的检索键（已上屏文本），选联想词时只上屏它后面的续写部分 */
     private var associateKey: String = ""
     private var customPhraseSize: Int = 0 // 自定义引擎候选词长度
@@ -960,6 +966,7 @@ object RimeEngine {
         pinyins = emptyArray()
         showComposition = ""
         preCommitText = ""
+        candidatePreview = null
         associateKey = ""
         pendingSelects.clear()
         pendingNormalCommit = null
@@ -1015,6 +1022,7 @@ object RimeEngine {
     fun destroy() {
         engineStarted = false
         pendingNormalCommit = null
+        candidatePreview = null
         NormalWordLearningManager.breakContext()
         Rime.destroy()
     }
@@ -1092,6 +1100,7 @@ object RimeEngine {
             rimeIndexes = IntArray(0)
             candidateOffset = 0
             candidatesExhausted = true
+            candidatePreview = null
             return preCommitText
         }
         // 组合串直接读 Rime 缓存的那份：所有会改引擎状态的调用（processKey / replaceKey /
@@ -1184,9 +1193,38 @@ object RimeEngine {
             else -> emptyArray()
         }
         showComposition = composition
+        candidatePreview = loadCandidatePreview(compositionText)
         preCommitText = ""
         return null
     }
+
+    /**
+     * 拉取当前高亮候选的三段式预览并过滤无意义的回声候选。
+     *
+     * - 设置关闭 / 无组合 / 引擎未给出 selected：返回 null；
+     * - `i / u / v` 这类只剩原码回声的输入，selected 与原始编码相同：不显示预览。
+     */
+    private fun loadCandidatePreview(composition: String): CandidatePreview? {
+        if (composition.isBlank()) return null
+        if (!AppPrefs.getInstance().input.candidatePreview.getValue()) return null
+        val preview = runCatching { Rime.getCandidatePreview() }.getOrNull() ?: return null
+        val selected = preview.selected
+        if (selected.isBlank()) return null
+        val normSelected = normalizePreviewCode(selected)
+        if (normSelected.isNotEmpty()) {
+            val normComposition = normalizePreviewCode(composition)
+            val normRaw = normalizePreviewCode(Rime.getInput())
+            if (normSelected.equals(normComposition, ignoreCase = true) ||
+                normSelected.equals(normRaw, ignoreCase = true)
+            ) {
+                return null
+            }
+        }
+        return CandidatePreview(preview.before, selected, preview.after)
+    }
+
+    private fun normalizePreviewCode(text: String): String =
+        text.replace("'", "").replace(" ", "")
 
     /**
      * 拿到候选词拼音组合
@@ -1238,6 +1276,17 @@ object RimeEngine {
      */
     fun setImeOption(option: String, value: Boolean) {
         Rime.setOption(option, value)
+    }
+
+    /**
+     * 同步隐私输入状态：librime 侧通过 1.19.0 的 `private_mode` option 跳过上屏学习
+     * （`Memory::OnCommit`），app 侧由 [PrivateInput] 拦住用户词库学习入口。
+     *
+     * 引擎尚未启动时只记状态，`initImeSchema` 末尾的 `nativeUpdateImeOption()` 会补发。
+     */
+    fun setPrivateInput(private: Boolean) {
+        PrivateInput.setActive(private)
+        if (engineStarted) setImeOption("private_mode", private)
     }
 
     fun setCharCase(charCase: Int) {

@@ -52,6 +52,10 @@
     <string name="setting_jian_fan">繁体输入</string>
     <string name="chinese_association">中文联想</string>
     <string name="chinese_association_date">中文联想显示时间</string>
+    <string name="candidate_preview">候选预览</string>
+    <string name="candidate_preview_summary">输入时在拼音气泡与候选面板顶栏显示当前高亮候选将上屏的文本（已选 + 当前 + 剩余）</string>
+    <string name="english_candidates">中文输入时给出英文候选</string>
+    <string name="english_candidates_summary">全键拼音与双拼下同时检索英文单词；关闭后当前输入立即刷新，无需重新部署</string>
     <string name="mixed_input_setting">中英数混输</string>
     <string name="chinese_digit_space">中文与数字之间自动加空格</string>
     <string name="chinese_digit_space_summary">中文后接数字、数字后接中文时自动补一个空格（中123文  → 中 123 文）</string>

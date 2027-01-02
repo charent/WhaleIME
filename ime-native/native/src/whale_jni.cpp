@@ -100,6 +100,8 @@ struct JavaRefs {
   jmethodID status_ctor = nullptr;
   jclass commit = nullptr;
   jmethodID commit_ctor = nullptr;
+  jclass candidate_preview = nullptr;
+  jmethodID candidate_preview_ctor = nullptr;
 };
 
 JavaRefs g_refs;
@@ -148,6 +150,12 @@ void EnsureRefs(JNIEnv* env) {
   g_refs.commit = load("com/whale/ime/rime/RimeCommit");
   g_refs.commit_ctor =
       env->GetMethodID(g_refs.commit, "<init>", "(Ljava/lang/String;)V");
+
+  g_refs.candidate_preview = load("com/whale/ime/rime/RimeCandidatePreview");
+  // (before, selected, after)
+  g_refs.candidate_preview_ctor = env->GetMethodID(
+      g_refs.candidate_preview, "<init>",
+      "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
 }
 
 jobject MakeCandidateItem(JNIEnv* env, const RimeCandidate& c) {
@@ -363,6 +371,30 @@ Java_com_whale_ime_rime_Rime_getRimeCommit(JNIEnv* env, jclass) {
   jobject result = env->NewObject(g_refs.commit, g_refs.commit_ctor, text);
   env->DeleteLocalRef(text);
   Api()->free_commit(&commit);
+  return result;
+}
+
+// 当前高亮候选的提交预览（1.18.0 get_candidate_preview）：三段式
+// before / selected / after，selected 为空时接口返回 False。
+// 返回的字符串由 librime 分配，无论构造对象成功与否都必须 free_candidate_preview。
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_whale_ime_rime_Rime_getRimeCandidatePreview(JNIEnv* env, jclass) {
+  if (g_session == 0 || !WHALE_HAS_API(get_candidate_preview) ||
+      !WHALE_HAS_API(free_candidate_preview)) {
+    return nullptr;
+  }
+  RIME_STRUCT(RimeCandidatePreview, preview);
+  if (Api()->get_candidate_preview(g_session, &preview) != True) return nullptr;
+  EnsureRefs(env);
+  env->PushLocalFrame(16);
+  jstring before = whale::NewJString(env, preview.text_before_selection);
+  jstring selected = whale::NewJString(env, preview.selected_text);
+  jstring after = whale::NewJString(env, preview.text_after_selection);
+  jobject result = env->NewObject(g_refs.candidate_preview,
+                                  g_refs.candidate_preview_ctor,
+                                  before, selected, after);
+  result = env->PopLocalFrame(result);
+  Api()->free_candidate_preview(&preview);
   return result;
 }
 

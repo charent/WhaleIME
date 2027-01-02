@@ -60,10 +60,11 @@ object SettingsEffects {
         "enter_key_send_in_chat",
     )
 
-    /** Rime option：简繁、表情 */
+    /** Rime option：简繁、表情、隐私模式、英文候选 */
     private val ImeOptionKeys = setOf(
         "chinese_jian_fan_enable",
         "emoji_input_enable",
+        "english_candidates_enable",
     )
 
     /** 需要切换 Rime 方案（双拼） */

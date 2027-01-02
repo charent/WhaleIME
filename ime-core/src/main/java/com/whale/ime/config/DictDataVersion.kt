@@ -74,5 +74,8 @@ object DictDataVersion {
     //           english / stroke / double_pinyin_*），并补随包 pinyin/english/stroke
     //           的 reverse.bin —— 设备端重部署（改纠错/模糊音）时缺 reverse.bin 会让
     //           上游 dict_compiler 判定词表要重建，无词库源时写出空词表。
-    const val CURRENT_RIME_DICT_DATA_VERSIOM = 202701021210
+    // 202701021800：pinyin 与 6 个双拼 schema 的 table_translator@english / @cn_en 挂上
+    //           librime 1.18.0 的 when: english_candidates 条件组件（源文件与 build 副本
+    //           两处同步改），由 InputPrefs.englishCandidates 经 Rime.setOption 运行时开关。
+    const val CURRENT_RIME_DICT_DATA_VERSIOM = 202701021800
 }

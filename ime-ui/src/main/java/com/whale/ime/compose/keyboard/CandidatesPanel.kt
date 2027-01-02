@@ -37,7 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -97,6 +99,8 @@ fun CandidatesPanel(controller: ImeController) {
     val gridState = rememberLazyGridState()
 
     val composition = RimeEngine.compositionText
+    // 候选预览：顶栏在主组合串下方补一行当前高亮候选将上屏的文本（含已选 / 当前 / 剩余）
+    val previewText = candidateState.previewText
     val segments = remember(composition) {
         composition.split("'").filter { it.isNotBlank() }
     }
@@ -173,12 +177,24 @@ fun CandidatesPanel(controller: ImeController) {
                         .padding(horizontal = 3.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    ImeAutoSizeText(
-                        text = composition.ifEmpty { "\u2014" },
-                        color = textColor,
-                        baseFontSize = 12.sp,
-                        modifier = Modifier.heightIn(min = 22.dp),
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ImeAutoSizeText(
+                            text = composition.ifEmpty { "\u2014" },
+                            color = textColor,
+                            baseFontSize = 12.sp,
+                            modifier = Modifier.heightIn(min = 22.dp),
+                        )
+                        if (previewText.isNotEmpty()) {
+                            Text(
+                                text = previewText,
+                                color = textColor.copy(alpha = 0.7f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
                 Column(
                     modifier = Modifier

@@ -4,6 +4,7 @@ import com.whale.ime.storage.WhaleDatabase
 import com.whale.ime.storage.entity.UserWord
 import com.whale.ime.preference.AppPrefs
 import com.whale.ime.config.SchemaIds
+import com.whale.ime.engine.PrivateInput
 
 /**
  * 用户词库的唯一读写入口（持久化编排）。
@@ -218,6 +219,7 @@ object UserWordManager {
      * @param schema  当前 Rime 方案 id
      */
     fun learn(rawCode: String, word: String, schema: String) {
+        if (PrivateInput.active) return
         if (!AppPrefs.getInstance().input.userDictAutoLearn.getValue()) return
 
         val code = UserWordCodec.normalizeCode(rawCode)
@@ -262,6 +264,7 @@ object UserWordManager {
      * 缓存累计值（≥1），已存在的词条只累加 `hits/updatedAt`，保留其手动来源与权重。
      */
     fun promoteLearned(word: String, rawCode: String, schema: String, learnedHits: Int): Boolean {
+        if (PrivateInput.active) return false
         val code = UserWordCodec.normalizeCode(rawCode)
         val trimmed = word.trim()
         if (!isLearnable(trimmed, code)) return false

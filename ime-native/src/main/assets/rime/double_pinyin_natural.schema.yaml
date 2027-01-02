@@ -32,8 +32,10 @@ engine:
     - punct_translator
     - echo_translator
     - script_translator
-    - "table_translator@english"
-    - "table_translator@cn_en"
+    - name: "table_translator@english"
+      when: english_candidates
+    - name: "table_translator@cn_en"
+      when: english_candidates
 english:
   dictionary: english
   enable_sentence: false

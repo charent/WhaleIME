@@ -2,6 +2,7 @@ package com.whale.ime.dispatch
 
 import android.view.KeyEvent
 import com.whale.ime.preference.AppPrefs
+import com.whale.ime.engine.PrivateInput
 import com.whale.ime.engine.RimeEngine
 
 object InputDispatcher {
@@ -90,6 +91,10 @@ object InputDispatcher {
         RimeEngine.setImeOption("traditionalization", chineseFanTi)
         val emojiInput = AppPrefs.getInstance().input.emojiInput.getValue()
         RimeEngine.setImeOption("emoji", emojiInput)
+        // 切/重选方案时显式补发：private_mode 是普通 option，重选 schema 后不能指望它还在
+        RimeEngine.setImeOption("private_mode", PrivateInput.active)
+        val englishCandidates = AppPrefs.getInstance().input.englishCandidates.getValue()
+        RimeEngine.setImeOption("english_candidates", englishCandidates)
     }
 
     fun setCharCase(charCase: Int) {
