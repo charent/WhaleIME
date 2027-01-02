@@ -370,6 +370,7 @@
     <string name="backup_category_learned">自动学习词</string>
     <string name="backup_category_staged">待学习缓存</string>
     <string name="backup_category_clipboard">剪贴板历史</string>
+    <string name="backup_category_used_symbols">最近使用的表情、符号</string>
     <string name="backup_category_phrase">常用语</string>
     <string name="backup_category_symbols">侧边符号与工具栏</string>
     <string name="backup_category_settings">设置项</string>
@@ -377,7 +378,7 @@
     <string name="backup_category_rime_user">Rime 自学习词库</string>
     <string name="backup_category_rime_user_summary">引擎的 userdb 与自定义补丁；恢复后需要重启应用</string>
     <string name="backup_count_items">%1$d 条</string>
-    <string name="backup_symbols_summary">侧边 %1$d 个 · 常用符号 %2$d 个</string>
+    <string name="backup_symbols_summary">侧边 %1$d 个</string>
     <string name="backup_settings_summary">已选 %1$d 组设置</string>
     <string name="backup_settings_empty">当前没有可备份的设置项</string>
     <string name="backup_select_all">全选</string>

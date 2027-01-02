@@ -62,6 +62,7 @@ import com.whale.ime.boot.rime.RimePaths
  * clipboard/clipboard.jsonl
  * phrase/phrase.jsonl
  * symbols/side_symbol.jsonl / used_symbol.jsonl / skbfun.jsonl
+ * 最近使用的表情、符号单独成类（`used_symbols`），默认勾选
  * themes/…                      # 自定义主题 json 与背景图
  * rime-user/…                   # Rime 用户目录（userdb / 自定义 yaml，不含 build）
  * ```
@@ -196,7 +197,7 @@ object UserDataBackup {
         val sideSymbols = if (BackupCategory.SYMBOLS.id in categories)
             db.sideSymbolDao().getAllSideSymbolPinyin() +
                     db.sideSymbolDao().getAllSideSymbolNumber() else emptyList()
-        val usedSymbols = if (BackupCategory.SYMBOLS.id in categories)
+        val usedSymbols = if (BackupCategory.USED_SYMBOLS.id in categories)
             db.usedSymbolDao().getAllUsedSymbol() +
                     db.usedSymbolDao().getAllSymbolEmoji() +
                     db.usedSymbolDao().getAllSymbolKaomoji() else emptyList()
@@ -215,7 +216,8 @@ object UserDataBackup {
         counts[BackupCategory.STAGED_WORDS.id] = stagedWords.size
         counts[BackupCategory.CLIPBOARD.id] = clipboard.size
         counts[BackupCategory.PHRASE.id] = phrases.size
-        counts[BackupCategory.SYMBOLS.id] = sideSymbols.size + usedSymbols.size + skbFuns.size
+        counts[BackupCategory.USED_SYMBOLS.id] = usedSymbols.size
+        counts[BackupCategory.SYMBOLS.id] = sideSymbols.size + skbFuns.size
         counts[BackupCategory.THEME.id] = themeFiles.size
         counts[BackupCategory.RIME_USER.id] = rimeFiles.size
         settings.forEach { (groupId, values) ->
@@ -323,14 +325,23 @@ object UserDataBackup {
                 counts[BackupCategory.PHRASE.id] =
                     importPhrases(db, readJsonLines<Phrase>(dir, PHRASE_NAME), mode)
             }
+            if (BackupCategory.USED_SYMBOLS.id in categories) {
+                counts[BackupCategory.USED_SYMBOLS.id] = importUsedSymbols(
+                    db,
+                    readJsonLines<UsedSymbol>(dir, USED_SYMBOL_NAME),
+                    mode,
+                )
+            }
             if (BackupCategory.SYMBOLS.id in categories) {
+                // 旧版包把最近使用也算在 symbols 里，只勾 symbols 时仍按旧语义恢复一次
+                val legacyUsedSymbols = if (BackupCategory.USED_SYMBOLS.id in categories) emptyList()
+                else readJsonLines<UsedSymbol>(dir, USED_SYMBOL_NAME)
                 counts[BackupCategory.SYMBOLS.id] = importSymbols(
                     db,
                     readJsonLines<SideSymbol>(dir, SIDE_SYMBOL_NAME),
-                    readJsonLines<UsedSymbol>(dir, USED_SYMBOL_NAME),
                     readJsonLines<SkbFun>(dir, SKBFUN_NAME),
                     mode,
-                )
+                ) + importUsedSymbols(db, legacyUsedSymbols, mode)
             }
             if (BackupCategory.SETTINGS.id in categories) {
                 val applied = importSettings(dir, prefGroups)
@@ -434,16 +445,14 @@ object UserDataBackup {
     private fun importSymbols(
         db: WhaleDatabase,
         sideSymbols: List<SideSymbol>,
-        usedSymbols: List<UsedSymbol>,
         skbFuns: List<SkbFun>,
         mode: ImportMode,
     ): Int {
-        if (sideSymbols.isEmpty() && usedSymbols.isEmpty() && skbFuns.isEmpty()) return 0
+        if (sideSymbols.isEmpty() && skbFuns.isEmpty()) return 0
         val sideDao = db.sideSymbolDao()
         if (mode == ImportMode.OVERWRITE) {
             sideDao.deleteAll("pinyin")
             sideDao.deleteAll("number")
-            db.usedSymbolDao().deleteAll()
             db.skbFunDao().deleteAll()
         }
         // 侧边符号按 rowid 决定显示顺序：先清空再插入才能保住备份里的顺序
@@ -452,14 +461,31 @@ object UserDataBackup {
                 .mapTo(HashSet()) { it.symbol }
             sideSymbols.filter { it.symbol !in existing }
                 .takeIf { it.isNotEmpty() }?.let { sideDao.insertAll(it) }
-            usedSymbols.takeIf { it.isNotEmpty() }?.let { db.usedSymbolDao().insertAll(it) }
             skbFuns.takeIf { it.isNotEmpty() }?.let { db.skbFunDao().insertAll(it) }
         } else {
             sideSymbols.takeIf { it.isNotEmpty() }?.let { sideDao.insertAll(it) }
-            usedSymbols.takeIf { it.isNotEmpty() }?.let { db.usedSymbolDao().insertAll(it) }
             skbFuns.takeIf { it.isNotEmpty() }?.let { db.skbFunDao().insertAll(it) }
         }
-        return sideSymbols.size + usedSymbols.size + skbFuns.size
+        return sideSymbols.size + skbFuns.size
+    }
+
+    private fun importUsedSymbols(
+        db: WhaleDatabase,
+        usedSymbols: List<UsedSymbol>,
+        mode: ImportMode,
+    ): Int {
+        if (usedSymbols.isEmpty()) return 0
+        val dao = db.usedSymbolDao()
+        if (mode == ImportMode.OVERWRITE) {
+            dao.deleteAll()
+            dao.insertAll(usedSymbols)
+            return usedSymbols.size
+        }
+        val existing = (dao.getAllUsedSymbol() + dao.getAllSymbolEmoji() +
+                dao.getAllSymbolKaomoji()).mapTo(HashSet()) { it.symbol }
+        val incoming = usedSymbols.filter { it.symbol !in existing }
+        dao.insertAll(incoming)
+        return incoming.size
     }
 
     private fun importSettings(dir: File, prefGroups: Set<String>): Map<String, Int> {
@@ -682,6 +708,7 @@ enum class BackupCategory(
     LEARNED_WORDS("learned_words", R.string.backup_category_learned, true),
     STAGED_WORDS("staged_words", R.string.backup_category_staged, true),
     CLIPBOARD("clipboard", R.string.backup_category_clipboard, true),
+    USED_SYMBOLS("used_symbols", R.string.backup_category_used_symbols, true),
     PHRASE("phrase", R.string.backup_category_phrase, false),
     SYMBOLS("symbols", R.string.backup_category_symbols, false),
     SETTINGS("settings", R.string.backup_category_settings, false),
