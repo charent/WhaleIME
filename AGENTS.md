@@ -5,7 +5,7 @@
 
 ## 项目速览
 
-- 小鲸鱼输入法（Whale IME）：完全离线的安卓中文输入法，Rime（librime 1.17.0）引擎 + Kotlin +
+- 小鲸鱼输入法（Whale IME）：完全离线的安卓中文输入法，Rime（librime 1.19.2）引擎 + Kotlin +
   全量 Jetpack Compose UI。
 - 5 个 Gradle 模块：`app` / `ime-ui` / `ime-core` / `ime-vendor` / `ime-native`。克隆即可构建，无 git 子模块。
 - `libwhaleime.so` 不是黑盒：源码在 `ime-native/native`（librime + JNI 桥 + 自研插件），可用

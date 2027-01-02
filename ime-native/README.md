@@ -89,10 +89,12 @@ pwsh -File scripts\build-engine.ps1 -SkipDeps
    升级 SDK 组件后要同步改 `native/scripts/build-engine.ps1`。
 5. **依赖编译本身耗时较长**（librime + 5 个第三方库 × 2 个 ABI），但只在首次或升级
    librime 版本时需要；日常 JNI 改动一律用 `-SkipDeps`。
-6. **librime 只改 1 处**：`src/rime/no_logging.h` 被替换为 Android 静默日志实现
-   （`scripts/rime-no-logging-android.h`）。升级 librime 版本时需要重新套这个补丁，
-   其余 JNI 层只依赖公开 `rime_api.h`；唯一绑内部 C++ 的是联想词
-   `associate_rear.cpp`，升级时复核其文件头列出的三处签名。
+6. **鲸鱼补丁整文件覆盖**：版本号集中在 `native/scripts/rime-version.ps1`，构建时
+   `apply-rime-patches.ps1` 把 `scripts/rime-*-whale.{cc,h}` 覆盖进 `librime-1.19.2/src/rime/`
+   并同步头文件到 `install/<abi>/include/`，再安装 `librime-octagram` 插件（`-NoPatch`
+   只装插件、不覆盖补丁，用于对照纯上游）。日志走公开 API `set_log_handler` 接管到 logcat；
+   JNI 层只依赖公开 `rime_api.h`，唯一绑内部 C++ 的是联想词 `associate_rear.cpp`，
+   升级时复核其文件头列出的三处签名与 `StringTable` 8 字节对齐要求。
 7. **目录搬迁后 CMake 缓存失效**：`native/native-build/build/<abi>/jni` 里的
    `CMakeCache.txt` 记录的是绝对路径，目录一搬就报
    `The current CMakeCache.txt directory ... is different than the directory ...`。
@@ -100,10 +102,11 @@ pwsh -File scripts\build-engine.ps1 -SkipDeps
 
 ### 引擎升级 checklist
 
-1. 改 `native/scripts/fetch-sources.ps1` 里的版本号 / URL，删除 `native-build/dl`、
-   `native-build/src`、`prebuilt/` 后重跑 `-FetchSources`；
-2. 按新版本复核 `rime-no-logging-android.h` 补丁是否仍然适用、`associate_rear.cpp`
-   的内部签名是否变化；
+1. 改 `native/scripts/rime-version.ps1` 里的 `$RimeVersion`，清理
+   `native-build/src/librime-<旧版本>`、`native-build/build`、`native-build/install`
+   与 `prebuilt/` 后重跑 `fetch-sources.ps1`；
+2. 按新版本复核 `associate_rear.cpp` 的内部签名与 `StringTable` 对齐要求、
+   `rime_api.h` 的日志回调 / 候选接口是否兼容；
 3. 跑完整构建（不带 `-SkipDeps`），确认 x86_64 与 arm64-v8a 都产出并覆盖到
    `src/main/jniLibs/<abi>/`；
 4. 重新打包 APK，真机验证拼音/九宫格/联想词/手写。

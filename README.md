@@ -9,7 +9,7 @@
 
 
 
-小鲸鱼输入法是一款完全离线的、开箱即用的安卓中文输入法，基于开源的 [Rime](http://rime.im)（中州韵，librime 1.17.0）引擎构建，界面层采用更现代的 Jetpack Compose，使用 Kotlin 编写，彻底抛弃传统的 Android View。输入、纠错、候选、词典与手写识别全部在本地完成，不联网，不采集任何用户数据（详见 [隐私政策](privacy-policy.md)）。
+小鲸鱼输入法是一款完全离线的、开箱即用的安卓中文输入法，基于开源的 [Rime](http://rime.im)（中州韵，librime 1.19.2）引擎构建，界面层采用更现代的 Jetpack Compose，使用 Kotlin 编写，彻底抛弃传统的 Android View。输入、纠错、候选、词典与手写识别全部在本地完成，不联网，不采集任何用户数据（详见 [隐私政策](privacy-policy.md)）。
 
 <div align="center">
 
@@ -115,7 +115,7 @@ GitHub 为主仓库，Gitee 为国内镜像，访问任一个即可（提 issue�
 
 依赖只允许向下：`app → ime-ui → ime-core → ime-vendor`；`ime-native` 是只被 `app` 以 `runtimeOnly` 打包的载荷模块（没有任何模块编译期依赖它）。
 
-原生引擎 `libwhaleime.so` 的源码在 `ime-native/native`（librime 1.17.0 + JNI 桥接与自研插件），可用 `scripts/build-engine.ps1` 完整重建。
+原生引擎 `libwhaleime.so` 的源码在 `ime-native/native`（librime 1.19.2 + JNI 桥接与自研插件），可用 `scripts/build-engine.ps1` 完整重建。
 
 ### 启动流程
 
@@ -296,7 +296,7 @@ pwsh -File scripts/split-core-res.ps1              # 按引用裁剪 :ime-core �
 
 | 用途 | 组件 | 许可证 |
 |---|---|---|
-| 引擎（`libwhaleime.so`） | RIME/librime 1.17.0、librime-octagram（Copyright © 2014, RIME Developers） | BSD-3-Clause |
+| 引擎（`libwhaleime.so`） | RIME/librime 1.19.2、librime-octagram（Copyright © 2014, RIME Developers） | BSD-3-Clause |
 | 引擎依赖 | yaml-cpp 0.8.0 | MIT |
 | 引擎依赖 | LevelDB 1.23 | BSD-3-Clause |
 | 引擎依赖 | OpenCC 1.1.9 | Apache-2.0 |

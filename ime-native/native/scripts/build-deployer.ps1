@@ -8,16 +8,19 @@
 # 用法：
 #   pwsh -File scripts\build-deployer.ps1          # 产出 native-build\build\x86_64\librime\bin\rime_deployer
 #   pwsh -File scripts\build-deployer.ps1 -RunTest # 顺手在模拟器上跑一次 --version 自检
+#   pwsh -File scripts\build-deployer.ps1 -NoPatch # 不覆盖鲸鱼补丁，编纯上游 1.19.2 对照
 #
 # 前置：
 #   - 已跑过 build-deps.ps1（x86_64 依赖在 native-build\install\x86_64）
 #   - 模拟器在跑（-RunTest 时）
 
 param(
-  [switch]$RunTest
+  [switch]$RunTest,
+  [switch]$NoPatch
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'rime-version.ps1')
 
 $CppRoot = Split-Path -Parent $PSScriptRoot          # ...\ime-native\native
 $ImeNative = Resolve-Path (Join-Path $CppRoot '..')
@@ -49,15 +52,15 @@ $posixInstall = $install -replace '\\', '/'
 $boostInclude = (Join-Path $SrcRoot 'boost_1_86_0') -replace '\\', '/'
 $rimeBuild = Join-Path $NativeRoot "build\$Abi\librime-hosttools"
 
-# build-deps.ps1 里的源码树补丁在这里同样要打（no_logging / corrector / spelling…）。
+# build-deps.ps1 里的源码树补丁在这里同样要打（corrector / syllabifier / spelling…）。
 # 必须带上 -InstallDir：编译期 include 路径里 install/ 在源码树之前，头文件补丁
 # 不同步到 install 就会被旧副本吃掉。
-& (Join-Path $PSScriptRoot 'apply-rime-patches.ps1') -SrcRoot $SrcRoot -InstallDir $install
+& (Join-Path $PSScriptRoot 'apply-rime-patches.ps1') -SrcRoot $SrcRoot -InstallDir $install -NoPatch:$NoPatch
 
 # librime 的 tools(rime_deployer) 只在 BUILD_SHARED_LIBS=ON 时编（CMakeLists 门控），
 # 预编译场景没关系：产物是 exe + librime.so 一起 push 到模拟器，跑完即弃
 Write-Host "=== [$Abi] librime host-tools : configure（rime_deployer）===" -ForegroundColor Cyan
-& $Cmake -S (Join-Path $SrcRoot 'librime-1.17.0') -B $rimeBuild -G Ninja `
+& $Cmake -S (Join-Path $SrcRoot $RimeDirName) -B $rimeBuild -G Ninja `
   "-DCMAKE_MAKE_PROGRAM=$Ninja" `
   "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" `
   "-DANDROID_ABI=$Abi" `
@@ -70,7 +73,7 @@ Write-Host "=== [$Abi] librime host-tools : configure（rime_deployer）===" -Fo
   '-DBUILD_SAMPLE=OFF' `
   '-DBUILD_DATA=OFF' `
   '-DBUILD_SEPARATE_LIBS=OFF' `
-  '-DENABLE_LOGGING=OFF' `
+  '-DENABLE_LOGGING=ON' `
   '-DENABLE_EXTERNAL_PLUGINS=OFF' `
   '-DENABLE_THREADING=ON' `
   "-DCMAKE_PREFIX_PATH=$posixInstall" `
@@ -84,6 +87,7 @@ Write-Host "=== [$Abi] librime host-tools : configure（rime_deployer）===" -Fo
   "-DOpencc_LIBRARY=$posixInstall/lib/libopencc.a" `
   "-DOpencc_INCLUDE_PATH=$posixInstall/include" `
   "-DBOOST_INCLUDEDIR=$boostInclude" `
+  "-DBoost_INCLUDE_DIR=$boostInclude" `
   "-DBOOST_LIBRARYDIR=$posixInstall/lib" `
   "-DCMAKE_CXX_FLAGS=-O2 -I$boostInclude" `
   '-DCMAKE_SHARED_LINKER_FLAGS=-llog' `

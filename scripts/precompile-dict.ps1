@@ -19,6 +19,9 @@
       - t14_pinyin.prism.bin                     14 键 prism（同上；拼写集合是 14 键键码）
       - english.table.bin / english.prism.bin    英文词库（拼音方案的 table_translator@english
                                                  与 english 方案共用）
+      - stroke.table.bin / stroke.prism.bin      笔画方案词库
+      - double_pinyin_*.prism.bin                各双拼方案的 prism
+      - pinyin/english/stroke.reverse.bin        反查表（设备端重部署时复用预编译词表的前提）
 
     词库源不入库（约 600MB），默认从 docs\prototype\rime-frost 读取（gaboolic/rime-frost，
     白霜拼音），可用 -DictSource 指向别处。中文按「8105 字表 → 41448 大字表 →
@@ -165,6 +168,17 @@ if ($HasSupplement) {
 Copy-Item (Join-Path $AssetsRime 'pinyin.schema.yaml') $Staging -Force
 Copy-Item (Join-Path $AssetsRime 't9_pinyin.schema.yaml') $Staging -Force
 Copy-Item (Join-Path $AssetsRime 't14_pinyin.schema.yaml') $Staging -Force
+# 双拼方案的 prism 也必须一起重编：librime 1.19 把 prism 格式升到 5.0，
+# 旧 prism（4.0）会被直接拒绝加载，表现为切到双拼后零候选。
+Get-ChildItem (Join-Path $AssetsRime 'double_pinyin_*.schema.yaml') | ForEach-Object {
+  Copy-Item $_.FullName $Staging -Force
+}
+# 笔画方案：自带 stroke 词典源（rime-frost 根目录），独立词表/独立 prism。
+Copy-Item (Join-Path $AssetsRime 'stroke.schema.yaml') $Staging -Force
+Copy-Item (Join-Path $DictSource 'stroke.dict.yaml') $Staging -Force
+if (Test-Path (Join-Path $DictSource 'essay.txt')) {
+  Copy-Item (Join-Path $DictSource 'essay.txt') $Staging -Force
+}
 
 # 白霜中文词库：字表 + 核心词表 + （默认）细胞词库，import_tables 走 rime 原生编译。
 # 未拷入的只有 tencent（大词库，权重是占位值），既不参与编译也不占推送体积。
@@ -304,8 +318,8 @@ if ($UseCells) {
   'import_tables:'
 ) + $importLines + @('...') | Set-Content -Path (Join-Path $Staging 'pinyin.dict.yaml') -Encoding utf8
 
-# 精简 default.yaml：只编 pinyin + t9_pinyin + english。stroke 等 schema 没有词典源
-# （assets 只有预编译 bin），编它们必然报错，这里不需要它们的产物。
+# 精简 default.yaml：所有 schema 都要在这里列出，rime_deployer 才会为它们生成
+# prism（换词库 / 升级 librime 后 prism 格式变化，漏了就会零候选）。
 @'
 # 预编译 staging 专用（scripts/precompile-dict.ps1 生成）
 config_version: "1"
@@ -314,6 +328,13 @@ schema_list:
   - schema: t9_pinyin
   - schema: t14_pinyin
   - schema: english
+  - schema: stroke
+  - schema: double_pinyin_abc
+  - schema: double_pinyin_flypy
+  - schema: double_pinyin_mspy
+  - schema: double_pinyin_natural
+  - schema: double_pinyin_sogou
+  - schema: double_pinyin_ziguang
 '@ | Set-Content -Path (Join-Path $Staging 'default.yaml') -Encoding utf8
 
 # installation.yaml 让部署任务认为已安装过，跳过安装相关逻辑
@@ -344,7 +365,14 @@ $built = "$DeviceBase/shared"
 # default.yaml 不拉：staging 里是精简版，assets 的全量 schema_list 必须保留
 $BuiltFiles = 'pinyin.table.bin', 'pinyin.prism.bin', 'pinyin.schema.yaml',
               't9_pinyin.prism.bin', 't14_pinyin.prism.bin', 't14_pinyin.schema.yaml',
-              'english.table.bin', 'english.prism.bin'
+              'english.table.bin', 'english.prism.bin',
+              'stroke.table.bin', 'stroke.prism.bin',
+              # reverse.bin 必须随包：设备端重部署（改纠错/模糊音）时 librime 找不到它就会
+              # 判定词表要重建，无词库源的情况下会写出空词表，直接零候选。
+              'pinyin.reverse.bin', 'english.reverse.bin', 'stroke.reverse.bin',
+              'double_pinyin_abc.prism.bin', 'double_pinyin_flypy.prism.bin',
+              'double_pinyin_mspy.prism.bin', 'double_pinyin_natural.prism.bin',
+              'double_pinyin_sogou.prism.bin', 'double_pinyin_ziguang.prism.bin'
 foreach ($f in $BuiltFiles) {
   & $adb shell "test -f $built/$f"
   if ($LASTEXITCODE -ne 0) { throw "缺少编译产物 $f（见 $LogFile）" }

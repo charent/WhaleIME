@@ -48,6 +48,8 @@ class AssociateRear {
   RimeSessionId session_id_;
   std::shared_ptr<rime::Table> table_;
   std::shared_ptr<rime::StringTable> strings_;
+  // 旧版 table.bin 的字符串表镜像非 8 字节对齐时的拷贝（1.19.2 要求）
+  std::vector<char> aligned_copy_;
   std::vector<std::string> current_;
 };
 

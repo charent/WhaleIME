@@ -132,7 +132,7 @@
 
 | 组件 | 用途 |
 | :--- | :--- |
-| librime（Rime 输入法引擎，1.17.0） | 本地拼音/双拼/笔画输入与候选计算 |
+| librime（Rime 输入法引擎，1.19.2） | 本地拼音/双拼/笔画输入与候选计算 |
 | rime-ice 词库与语言模型 | 随应用分发的本地词库与联想数据 |
 | NCNN 与手写识别模型 | 本地手写识别推理 |
 | AndroidX、Jetpack Compose、Room、kotlinx.serialization、EmojiCompat | 界面渲染、本地数据库与数据序列化 |

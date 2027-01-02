@@ -232,6 +232,10 @@ class RimeDataInstaller(private val context: Context) {
             "build/english.prism.bin" to 64L * 1024,
             "build/stroke.table.bin" to 256L * 1024,
             "build/stroke.prism.bin" to 1024L * 1024,
+            // 反查表：设备端重部署时用来判断预编译词表仍可复用，缺失会导致重建空表
+            "build/pinyin.reverse.bin" to 128L * 1024,
+            "build/english.reverse.bin" to 64L * 1024,
+            "build/stroke.reverse.bin" to 128L * 1024,
         )
     }
 }

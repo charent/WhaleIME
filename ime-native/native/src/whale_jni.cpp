@@ -32,8 +32,9 @@
 #include "associate_rear.h"
 #include "utf8.h"
 
-// 诊断日志：librime 自身的 glog 在 Android 上被关掉了（ENABLE_LOGGING=OFF），
-// 这里把 JNI 边界上的关键返回值打出来，便于定位「引擎是否起来、按键是否被吃」。
+// 诊断日志：JNI 边界上的关键返回值（引擎是否起来、按键是否被吃）。
+// librime 自身的日志（1.19.2 起为内建日志门面，ENABLE_LOGGING=ON）通过
+// set_log_handler 接管到 logcat，见 InstallLogHandler()。
 #define YLOG(...) __android_log_print(ANDROID_LOG_INFO, "WhaleRime", __VA_ARGS__)
 
 // 静态链接 librime.a 时，插件（octagram 语法模型）靠目标文件里的 constructor 自注册，
@@ -57,6 +58,34 @@ inline RimeApi* Api() {
 // 函数表是自版本化的：更早的 librime 可能没有某些成员，用前先判断存在性
 #define WHALE_HAS_API(func) \
   (Api() != nullptr && RIME_STRUCT_HAS_MEMBER(*Api(), Api()->func) && Api()->func)
+
+// librime 日志路由到 logcat（tag: librime），避免内建 sink 往用户目录写 *.log。
+// 级别与 Android 日志优先级一一对应；file:line 拼进前缀保留定位信息。
+void RimeLogToLogcat(void* /*user_data*/,
+                     RimeLogLevel level,
+                     const char* file,
+                     int line,
+                     const char* message) {
+  int priority = ANDROID_LOG_INFO;
+  switch (level) {
+    case RIME_LOG_INFO: priority = ANDROID_LOG_INFO; break;
+    case RIME_LOG_WARNING: priority = ANDROID_LOG_WARN; break;
+    case RIME_LOG_ERROR: priority = ANDROID_LOG_ERROR; break;
+    case RIME_LOG_FATAL: priority = ANDROID_LOG_FATAL; break;
+  }
+  const char* base = file ? file : "";
+  for (const char* p = base; *p; ++p) {
+    if (*p == '/' || *p == '\\') base = p + 1;
+  }
+  __android_log_print(priority, "librime", "%s:%d %s", base, line,
+                      message ? message : "");
+}
+
+void InstallLogHandler() {
+  if (WHALE_HAS_API(set_log_handler)) {
+    Api()->set_log_handler(&RimeLogToLogcat, nullptr);
+  }
+}
 
 struct JavaRefs {
   jclass candidate_item = nullptr;
@@ -232,12 +261,15 @@ Java_com_whale_ime_rime_Rime_startupRime(JNIEnv* env, jclass, jobject,
   traits.log_dir = user.c_str();
   traits.distribution_name = "WhaleIME";
   traits.distribution_code_name = "rime.whale";
-  traits.distribution_version = "1.17.0";
+  traits.distribution_version = "1.19.2";
   traits.app_name = "rime.whale";
   // 预编译词典仍在 <shared>/build，与默认值一致，这里显式写出来便于排查
   // 注意：c_str() 的生命周期必须覆盖 initialize 调用
   const std::string prebuilt = shared + "/build";
   traits.prebuilt_data_dir = prebuilt.c_str();
+
+  // 先接管日志再 setup/initialize，避免内建 sink 在 log_dir 落盘
+  InstallLogHandler();
 
   Api()->setup(&traits);
   Api()->initialize(&traits);

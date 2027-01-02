@@ -117,11 +117,19 @@ bool AssociateRear::EnsureTable() {
     return false;
   }
 
-  // 字符串表是 table 文件里的一段 marisa-trie 镜像，可直接按指针映射
-  auto strings = rime::New<rime::StringTable>(meta->string_table.get(),
-                                              meta->string_table_size);
+  // 字符串表是 table 文件里的一段 marisa-trie 镜像，可直接按指针映射。
+  // 1.19.2 起 MARISA 镜像要求 8 字节对齐（StringTable::kImageAlignment），
+  // 旧版构建的 pinyin.table.bin 可能不满足：不满足时拷贝到对齐缓冲再构造。
+  const char* raw = meta->string_table.get();
+  if (rime::StringTable::IsAligned(raw)) {
+    strings_ = rime::New<rime::StringTable>(raw, meta->string_table_size);
+  } else {
+    aligned_copy_.assign(raw, raw + meta->string_table_size);
+    if (!rime::StringTable::IsAligned(aligned_copy_.data())) return false;
+    strings_ =
+        rime::New<rime::StringTable>(aligned_copy_.data(), aligned_copy_.size());
+  }
   table_ = table;
-  strings_ = strings;
   return true;
 }
 

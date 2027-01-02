@@ -1,10 +1,10 @@
 __build_info:
-  rime_version: 1.17.0
+  rime_version: 1.19.2
   timestamps:
-    default: 1797067527
-    default.custom: 0
-    pinyin.custom: 0
-    pinyin.schema: 1792898871
+    default: "file-time-v1:1/1000000000:1798862846:831000000"
+    default.custom: missing
+    pinyin.custom: missing
+    pinyin.schema: "file-time-v1:1/1000000000:1792898871:0"
 cn_en:
   db_class: stabledb
   dictionary: ""

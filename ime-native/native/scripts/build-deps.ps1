@@ -1,4 +1,4 @@
-# 交叉编译 librime 1.17.0 全部依赖（Android）
+# 交叉编译 librime 1.19.2（版本号见 rime-version.ps1）全部依赖（Android）
 #
 # 用法：
 #   pwsh -File scripts\build-deps.ps1                              # 默认 arm64-v8a + x86_64
@@ -15,10 +15,13 @@ param(
   [string]$Abi = 'arm64-v8a,x86_64',
   [int]$ApiLevel = 23,
   [switch]$Clean,
-  [switch]$SkipBoost
+  [switch]$SkipBoost,
+  # 只装 octagram 插件、不覆盖任何鲸鱼补丁（用于验证纯上游 1.19.2 能否编过）
+  [switch]$NoPatch
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'rime-version.ps1')
 
 $Root      = Split-Path -Parent $PSScriptRoot          # ...\ime-native\native
 $NativeRoot = Join-Path $Root 'native-build'
@@ -195,12 +198,12 @@ foreach ($CurrentAbi in $Abis) {
   $rimeBuild = Join-Path $buildAbi 'librime'
   New-Item -ItemType Directory -Force -Path $rimeBuild | Out-Null
 
-  # librime 源码树补丁（no_logging / corrector）统一由 apply-rime-patches.ps1 覆盖
-  & (Join-Path $PSScriptRoot 'apply-rime-patches.ps1') -SrcRoot $SrcRoot -InstallDir $install
+  # librime 源码树补丁（corrector / spelling / …）统一由 apply-rime-patches.ps1 覆盖
+  & (Join-Path $PSScriptRoot 'apply-rime-patches.ps1') -SrcRoot $SrcRoot -InstallDir $install -NoPatch:$NoPatch
 
   Write-Host "`n=== [$CurrentAbi] librime : configure ===" -ForegroundColor Cyan
-  # octagram 的 build_grammar 工具链接 no_logging 的 __android_log_print 需要 -llog
-  & $Cmake -S (Join-Path $SrcRoot 'librime-1.17.0') -B $rimeBuild -G Ninja `
+  # librime 1.19.2 内建日志在 Android 写 logcat，需要 -llog
+  & $Cmake -S (Join-Path $SrcRoot $RimeDirName) -B $rimeBuild -G Ninja `
     "-DCMAKE_MAKE_PROGRAM=$Ninja" `
     "-DCMAKE_TOOLCHAIN_FILE=$Toolchain" `
     "-DANDROID_ABI=$CurrentAbi" `
@@ -213,7 +216,7 @@ foreach ($CurrentAbi in $Abis) {
     '-DBUILD_SAMPLE=OFF' `
     '-DBUILD_DATA=OFF' `
     '-DBUILD_SEPARATE_LIBS=OFF' `
-    '-DENABLE_LOGGING=OFF' `
+    '-DENABLE_LOGGING=ON' `
     '-DENABLE_EXTERNAL_PLUGINS=OFF' `
     '-DENABLE_THREADING=ON' `
     '-DINSTALL_PRIVATE_HEADERS=ON' `
@@ -228,6 +231,7 @@ foreach ($CurrentAbi in $Abis) {
     "-DOpencc_LIBRARY=$posixInstall3/lib/libopencc.a" `
     "-DOpencc_INCLUDE_PATH=$posixInstall3/include" `
     "-DBOOST_INCLUDEDIR=$boostInclude" `
+    "-DBoost_INCLUDE_DIR=$boostInclude" `
     "-DBOOST_LIBRARYDIR=$posixInstall3/lib" `
     "-DCMAKE_CXX_FLAGS=-O2 -fPIC -I$boostInclude" `
     '-DCMAKE_SHARED_LINKER_FLAGS=-llog' `

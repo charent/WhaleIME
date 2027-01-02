@@ -1,4 +1,4 @@
-# 小鲸鱼 IME 原生层（librime 1.17.0 + JNI）
+# 小鲸鱼 IME 原生层（librime 1.19.2 + JNI）
 #
 # 默认不参与 Gradle 构建。开启方式见 README.md。
 # 前置产物（每个 ABI 一份，由 scripts/build-deps.ps1 生成）：
